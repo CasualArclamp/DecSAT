@@ -1,13 +1,14 @@
 // made by CasualArclamp
-//! Comtech EDMAC framing (the modem pair's in-band management channel, its
-//! "Embedded Distant-end M&C"), as a live 238.96 kS/s TPC 2964 8PSK carrier
-//! sends it: the data rate grown by 21/20, in 1008-bit frames.
+//! Comtech EDMAC and EDMAC-2 framing (the modem pair's in-band management
+//! channel, its "Embedded Distant-end M&C"). Legacy EDMAC, as a live
+//! 238.96 kS/s TPC 2964 8PSK carrier sends it: the data rate grown by 21/20,
+//! in 1008-bit frames.
 //!
 //! No specification was to hand; the layout was read off the carrier, and
 //! the CTCOM RCV-20x manual's example data mask for an EDMAC-2 frame (p. 88,
 //! `13-204,214-405,415-606,616-807,817-2928`) shows the same one on a longer
-//! frame: a 12-bit header, then 192-bit data blocks with 9-bit overhead
-//! groups between them. Here five blocks make a frame —
+//! frame: a 12-bit header, then four 192-bit data blocks with 9-bit overhead
+//! groups between them, and a final data slot of 192 or 2112 bits —
 //!
 //! ```text
 //! [12 header][192 data][9 fixed][192 data][9 M&C][192 data][9 M&C][192 data][9 M&C][192 data]
@@ -20,10 +21,60 @@
 //! 216-bit message over and over: nothing to say). The frames are found by
 //! those 21 fixed bits, either way up; the data and the M&C bits are handed
 //! on as the frame has them.
+//!
+//! EDMAC-2 uses 2928 bits, with 2880 user bits and a contiguous 2112-bit
+//! final slot. Comtech's "Modem Frame Types and Applications", Figure 1,
+//! confirms the layout. The measured long-frame header is E8Ch; its
+//! overhead is variable. Supported payload readings can rank competing
+//! periodic headers (idle data can contain one too). The measured inner
+//! additive sequence is [`additive_sequence`]; [`crate::payload`] applies
+//! it after overhead removal and keeps flags separate from valid packets.
 
 /// Frame bits, and data bits a frame.
 pub const FRAME: usize = 1008;
 pub const DATA: usize = BLOCKS * BLOCK;
+pub const FRAME2: usize = 2928;
+pub const DATA2: usize = FRAME2 - 48;
+
+/// The long format shares the first four data/overhead slots with EDMAC.
+/// The final slot is longer; it is not fifteen evenly interleaved slots.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    #[default]
+    Edmac,
+    Edmac2,
+}
+
+impl Mode {
+    pub const fn frame_bits(self) -> usize {
+        match self {
+            Self::Edmac => FRAME,
+            Self::Edmac2 => FRAME2,
+        }
+    }
+
+    pub const fn data_bits(self) -> usize {
+        self.frame_bits() - 48
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Edmac => "EDMAC",
+            Self::Edmac2 => "EDMAC-2",
+        }
+    }
+
+    /// Zero-based, half-open data ranges in the on-air frame.
+    pub fn data_ranges(self) -> [std::ops::Range<usize>; 5] {
+        [
+            12..204,
+            213..405,
+            414..606,
+            615..807,
+            816..self.frame_bits(),
+        ]
+    }
+}
 /// M&C bits a frame: the three overhead groups after the fixed one.
 pub const MC: usize = 3 * GROUP;
 const BLOCKS: usize = 5;
@@ -51,6 +102,8 @@ const LOSE: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EdmacStats {
+    #[serde(default)]
+    pub mode: Mode,
     pub locked: bool,
     /// The frames come upside down (every bit inverted; handed on put
     /// right).
@@ -59,13 +112,26 @@ pub struct EdmacStats {
     /// Frames whose fixed bits were wrong; times lock was lost.
     pub misses: u64,
     pub losses: u64,
+    /// User bits extracted, including idle. This does not count packets.
+    #[serde(default)]
+    pub user_bits: u64,
+    /// Frames whose synchronization bits matched exactly. Used to compare
+    /// competing outer descramblers without counting coasting as evidence.
+    #[serde(default)]
+    pub exact_frames: u64,
 }
+
+type FrameValidator = fn(Mode, &[u8], bool) -> u64;
 
 pub struct EdmacRx {
     held: Vec<u8>,
     /// Locked: where the next frame starts in `held`.
     lock: Option<usize>,
     missed: u32,
+    /// Optional protocol evidence to distinguish periodic words inside
+    /// idle data from the actual header. Zero means no payload evidence.
+    validator: Option<FrameValidator>,
+    evidence: u64,
     pub stats: EdmacStats,
 }
 
@@ -81,22 +147,37 @@ impl EdmacRx {
             held: Vec::new(),
             lock: None,
             missed: 0,
+            validator: None,
+            evidence: 0,
             stats: EdmacStats::default(),
         }
     }
 
+    pub(crate) fn with_validator(mut self, validator: FrameValidator) -> Self {
+        self.validator = Some(validator);
+        self
+    }
+
+    pub(crate) fn payload_evidence(&self) -> u64 {
+        self.evidence
+    }
+
     /// Fixed bits wrong in the frame at `at`, read upright or inverted
     /// (stopping once past `limit`).
-    fn errors(&self, at: usize, inverted: bool, limit: u32) -> u32 {
+    fn errors(&self, at: usize, mode: Mode, inverted: bool, limit: u32) -> u32 {
         let flip = u8::from(inverted);
         let mut e = 0;
         let fixed = HEADER.iter().enumerate().chain(
             FIXED_GROUP
                 .iter()
                 .enumerate()
+                // EDMAC-2 overhead is variable management/AUPC data.
+                // The fixed first group was observed only on the legacy carrier.
+                .filter(|_| mode == Mode::Edmac)
                 .map(|(i, b)| (group_at(0) + i, b)),
         );
         for (i, &want) in fixed {
+            let want = want ^ u8::from(mode == Mode::Edmac2);
             e += u32::from(self.held[at + i] ^ flip != want);
             if e > limit {
                 break;
@@ -105,8 +186,9 @@ impl EdmacRx {
         e
     }
 
-    /// Bits (0/1) in; each frame's 960 data bits to `data`, its 27 M&C bits
-    /// to `mc`.
+    /// Bits (0/1) in; each frame's user bits to `data`. Legacy EDMAC puts
+    /// its 27 variable M&C bits in `mc`; EDMAC-2 puts all 36 overhead bits
+    /// there. Sync words are excluded from both outputs.
     pub fn push(&mut self, bits: &[u8], data: &mut Vec<u8>, mc: &mut Vec<u8>) {
         self.held.extend_from_slice(bits);
         loop {
@@ -114,18 +196,23 @@ impl EdmacRx {
                 break;
             }
             let Some(at) = self.lock else { break };
-            if at + FRAME > self.held.len() {
+            let mode = self.stats.mode;
+            let frame_bits = mode.frame_bits();
+            if at + frame_bits > self.held.len() {
                 break;
             }
-            if self.errors(at, self.stats.inverted, KEEP_ERRORS) > KEEP_ERRORS {
+            let keep_errors = if mode == Mode::Edmac { KEEP_ERRORS } else { 2 };
+            let errors = self.errors(at, mode, self.stats.inverted, keep_errors);
+            if errors > keep_errors {
                 self.stats.misses += 1;
                 self.missed += 1;
                 if self.missed >= LOSE {
                     self.lock = None;
                     self.stats.locked = false;
                     self.stats.losses += 1;
+                    self.evidence = 0;
                     // Search again from the frame after the last good one.
-                    let back = (LOSE as usize - 1) * FRAME;
+                    let back = (LOSE as usize - 1) * frame_bits;
                     self.held.drain(..at.saturating_sub(back));
                     continue;
                 }
@@ -133,20 +220,26 @@ impl EdmacRx {
                 self.missed = 0;
             }
             let flip = u8::from(self.stats.inverted);
-            for k in 0..BLOCKS {
-                let b = at + block_at(k);
-                data.extend(self.held[b..b + BLOCK].iter().map(|&x| x ^ flip));
+            for range in mode.data_ranges() {
+                data.extend(
+                    self.held[at + range.start..at + range.end]
+                        .iter()
+                        .map(|&x| x ^ flip),
+                );
             }
-            for k in 1..=3 {
+            let first_group = if mode == Mode::Edmac { 1 } else { 0 };
+            for k in first_group..=3 {
                 let g = at + group_at(k);
                 mc.extend(self.held[g..g + GROUP].iter().map(|&x| x ^ flip));
             }
             self.stats.frames += 1;
-            self.lock = Some(at + FRAME);
+            self.stats.exact_frames += u64::from(errors == 0);
+            self.stats.user_bits += mode.data_bits() as u64;
+            self.lock = Some(at + frame_bits);
         }
         let keep_from = match self.lock {
             Some(at) => at,
-            None => self.held.len().saturating_sub(FIND * FRAME),
+            None => self.held.len().saturating_sub(4 * FRAME2),
         };
         if keep_from > 0 {
             self.held.drain(..keep_from);
@@ -158,22 +251,58 @@ impl EdmacRx {
 
     /// Look for the fixed bits `FIND` frames running, either way up.
     fn search(&mut self) -> bool {
-        let span = FIND * FRAME;
-        if self.held.len() < span {
+        if self.held.len() < FIND * FRAME {
             return false;
         }
-        for at in 0..=self.held.len() - span {
-            for inverted in [false, true] {
-                if (0..FIND)
-                    .all(|m| self.errors(at + m * FRAME, inverted, FIND_ERRORS) <= FIND_ERRORS)
-                {
-                    self.lock = Some(at);
-                    self.missed = 0;
-                    self.stats.locked = true;
-                    self.stats.inverted = inverted;
-                    return true;
+        let mut best = None;
+        for at in 0..=self.held.len() - FIND * FRAME {
+            for mode in [Mode::Edmac, Mode::Edmac2] {
+                // Four exact 12-bit headers for the long format. Unlike
+                // legacy EDMAC, none of its management bits are assumed fixed.
+                let (find, errors) = if mode == Mode::Edmac {
+                    (FIND, FIND_ERRORS)
+                } else {
+                    (4, 0)
+                };
+                if at + find * mode.frame_bits() > self.held.len() {
+                    continue;
+                }
+                for inverted in [false, true] {
+                    if !(0..find).all(|m| {
+                        self.errors(at + m * mode.frame_bits(), mode, inverted, errors) <= errors
+                    }) {
+                        continue;
+                    }
+                    let score = self.validator.map_or(0, |validate| {
+                        validate(
+                            mode,
+                            &self.held[at..at + find * mode.frame_bits()],
+                            inverted,
+                        )
+                    });
+                    if best.is_none_or(|(_, _, _, n)| score > n) {
+                        best = Some((at, mode, inverted, score));
+                    }
+                    if self.validator.is_none() {
+                        break;
+                    }
+                }
+                if self.validator.is_none() && best.is_some() {
+                    break;
                 }
             }
+            if self.validator.is_none() && best.is_some() {
+                break;
+            }
+        }
+        if let Some((at, mode, inverted, score)) = best {
+            self.lock = Some(at);
+            self.missed = 0;
+            self.stats.locked = true;
+            self.stats.inverted = inverted;
+            self.stats.mode = mode;
+            self.evidence = score;
+            return true;
         }
         false
     }
@@ -192,6 +321,30 @@ pub fn frame(data: &[u8], mc: &[u8], out: &mut Vec<u8>) {
             _ => {}
         }
     }
+}
+
+/// Synthetic EDMAC-2 frame. All four overhead groups are caller supplied;
+/// neither their value nor the proprietary payload scrambler is assumed.
+pub fn frame2(data: &[u8], overhead: &[u8; 36], out: &mut Vec<u8>) {
+    assert_eq!(data.len(), DATA2);
+    out.extend(HEADER.iter().map(|b| b ^ 1));
+    for k in 0..4 {
+        out.extend_from_slice(&data[k * BLOCK..(k + 1) * BLOCK]);
+        out.extend_from_slice(&overhead[k * GROUP..(k + 1) * GROUP]);
+    }
+    out.extend_from_slice(&data[4 * BLOCK..]);
+}
+
+/// EDMAC-2's frame-synchronous additive sequence, measured from the
+/// 347041 Bd TPC capture: s[n] = s[n-9] XOR s[n-11], first eleven bits
+/// 01001001001 (249h). The clock includes the UW and all overhead bits.
+/// This is a measured wiring/preset, not a vendor-published specification.
+pub fn additive_sequence() -> Vec<u8> {
+    let mut bits: Vec<u8> = (0..11).map(|i| ((0x249 >> (10 - i)) & 1) as u8).collect();
+    for i in 11..FRAME2 {
+        bits.push(bits[i - 9] ^ bits[i - 11]);
+    }
+    bits
 }
 
 #[cfg(test)]
@@ -279,5 +432,83 @@ mod tests {
         let mut rx = EdmacRx::new();
         rx.push(&bits, &mut Vec::new(), &mut Vec::new());
         assert_eq!(rx.stats.frames, 0);
+    }
+
+    // Independent fixture from Comtech's diagram, including varying
+    // management bits. The long last slot must stay contiguous.
+    fn long_stream(frames: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let mut next = rng(102);
+        let (mut wire, mut user, mut overhead) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..frames {
+            let start = wire.len();
+            wire.extend((0..2928).map(|_| (next() & 1) as u8));
+            for i in 0..12 {
+                wire[start + i] = ((0xE8C >> (11 - i)) & 1) as u8;
+            }
+            for (a, b) in [(12, 204), (213, 405), (414, 606), (615, 807), (816, 2928)] {
+                user.extend_from_slice(&wire[start + a..start + b]);
+            }
+            for a in [204, 405, 606, 807] {
+                overhead.extend_from_slice(&wire[start + a..start + a + 9]);
+            }
+        }
+        (wire, user, overhead)
+    }
+
+    #[test]
+    fn edmac2_manual_layout_at_arbitrary_phase_and_chunk_boundaries() {
+        for skip in [0usize, 1, 150, 2927] {
+            for inverted in [false, true] {
+                let (mut wire, user, overhead) = long_stream(12);
+                if inverted {
+                    wire.iter_mut().for_each(|b| *b ^= 1);
+                }
+                let mut rx = EdmacRx::new();
+                let (mut data, mut mc) = (Vec::new(), Vec::new());
+                for bits in wire[skip..].chunks(137) {
+                    rx.push(bits, &mut data, &mut mc);
+                }
+                let first = skip.div_ceil(2928);
+                assert_eq!(rx.stats.mode, Mode::Edmac2);
+                assert!(rx.stats.locked);
+                assert_eq!(rx.stats.inverted, inverted);
+                assert_eq!(rx.stats.frames, (12 - first) as u64);
+                assert_eq!(rx.stats.user_bits, ((12 - first) * 2880) as u64);
+                assert_eq!(data, user[first * 2880..]);
+                assert_eq!(mc, overhead[first * 36..]);
+            }
+        }
+    }
+
+    #[test]
+    fn edmac2_reacquires_after_a_bit_slip() {
+        let (mut wire, ..) = long_stream(28);
+        wire.drain(9 * FRAME2 + 70..9 * FRAME2 + 71);
+        let mut rx = EdmacRx::new();
+        for bits in wire.chunks(2223) {
+            rx.push(bits, &mut Vec::new(), &mut Vec::new());
+        }
+        assert!(rx.stats.locked);
+        assert_eq!(rx.stats.mode, Mode::Edmac2);
+        assert!(rx.stats.losses > 0);
+        assert!(rx.stats.frames > 20);
+    }
+
+    #[test]
+    fn malformed_and_truncated_input_is_bounded_and_does_not_lock() {
+        let mut next = rng(971);
+        let mut rx = EdmacRx::new();
+        for len in [0, 1, 12, 1007, 1008, 2927, 2928, 50_000] {
+            let noise: Vec<u8> = (0..len).map(|_| (next() & 1) as u8).collect();
+            rx.push(&noise, &mut Vec::new(), &mut Vec::new());
+            assert!(!rx.stats.locked);
+            assert!(rx.held.len() <= 4 * FRAME2);
+        }
+        let (wire, ..) = long_stream(3);
+        let mut rx = EdmacRx::new();
+        let mut data = Vec::new();
+        rx.push(&wire, &mut data, &mut Vec::new());
+        assert!(!rx.stats.locked);
+        assert!(data.is_empty());
     }
 }

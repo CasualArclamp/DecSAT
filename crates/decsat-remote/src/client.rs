@@ -659,6 +659,7 @@ fn localise(v: &mut Views, server_dir: &str, local: &Path) {
     }
     if let Some(f) = &mut v.fec {
         file(&mut f.raw_file);
+        file(&mut f.user_file);
         if let Some(e) = &mut f.e1 {
             file(&mut e.record_file);
         }

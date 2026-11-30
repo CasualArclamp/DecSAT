@@ -121,6 +121,22 @@ The Ethernet frames go to the IP stage (statistics, PCAP), as all other
 frames do. The **Framing** and **Packets** rows in the side panel show the
 status.
 
+**Comtech EDMAC-2** uses the same decoder.
+
+- A frame has 2928 bits, of which 2880 are user data.
+- The four 9-bit overhead groups are in the same positions as EDMAC.
+- The last data block has 2112 bits.
+- The card shows the FEC rate, the modem frames and the user data rate
+  separately. The rates include idle data.
+- HDLC flags and packets with a correct FCS have separate counters. An
+  idle link can have modem lock and no valid packets.
+
+The decoder tries the supported descramblers inside the EDMAC-2 frames.
+These include the (9, 11) frame scrambler measured from a QPSK recording.
+The card shows when the data inside are not yet recognised. **● Record**
+also writes the user bits, with the overhead removed, to a separate file.
+See [EDMAC-2](../EDMAC2.md) for the file format and the replay commands.
+
 **ED-137 radio over IP** is air traffic control radio as VoIP. DecSAT reads
 it at each place where it finds it in the IP. The header extension of each
 RTP packet carries the signalling of the radio:
