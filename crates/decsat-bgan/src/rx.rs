@@ -947,7 +947,8 @@ impl BganRx {
                     .into_iter()
                     .filter(|&l| l != uw_level)
                     .collect();
-                try_levels(&mut self.scratch0, &blocks_sym[0], &order, tight, deep)
+                // none of these is the expected level: 8 iterations each
+                try_levels(&mut self.scratch0, &blocks_sym[0], &order, tight, false)
             }
             None => None,
         };
@@ -967,12 +968,18 @@ impl BganRx {
                 let explore = (index as usize + b).is_multiple_of(16);
                 let mut o = self.predictor.order(b, hint, explore);
                 // A level the AVP names is right 99.35 % of the time: when
-                // that one fails, the block was too weak for it. Trying the
-                // other levels was most of the CPU on real captures, where
-                // many blocks go at levels well above what a small dish
-                // receives, and on 120 s of two of them it rescued none of
-                // the ~6 000 blocks that failed at their named level.
-                if hints.and_then(|h| h[b]).is_some() {
+                // that one fails, the block was mostly too weak for it.
+                // Trying the other levels was most of the CPU on real
+                // captures, where many blocks go at levels well above what a
+                // small dish receives, and rescued none of the blocks that
+                // failed at their named level (on a whole capture at ~5.7 dB,
+                // 6520 blocks per carrier, it took 1.7 times the CPU). So a
+                // live decode tries the named level only. A lossless (file)
+                // decode, where CPU time costs nothing but waiting, still
+                // tries every level: on a strong carrier the blocks that
+                // fail are mostly the 0.65 % where the AVP is wrong, and few
+                // enough that the search costs little.
+                if !self.lossless && hints.and_then(|h| h[b]).is_some() {
                     o.truncate(1);
                 }
                 if tight {
@@ -1083,8 +1090,9 @@ const EXPECTED_ITERS: usize = 30;
 /// group's taken nearest to it (not chained, so one noisy group cannot slip
 /// the rest by 90 degrees), and a least-squares line through those. The
 /// level comes from the second and fourth moments
-/// ([`fec::qam16_signal_power`]). On a real capture at ~5 dB this lifted
-/// L1 blocks from 426 to 570 of 585 and lost no L3 ones.
+/// ([`fec::qam16_signal_power`]). On a real capture at ~5 dB this (with
+/// the decoder changes of the same commit) lifted L1 blocks from 426 to 578
+/// of 585 and lost no L3 ones.
 fn refine(out: &mut [C32]) {
     fn rotate(out: &mut [C32], phase: impl Fn(usize) -> f64) {
         for (i, v) in out.iter_mut().enumerate() {
@@ -1102,6 +1110,14 @@ fn refine(out: &mut [C32]) {
     rotate(out, |_| block);
     let g = DATA_PER_GROUP;
     let n = out.len() / g;
+    if n < 2 {
+        // no line through fewer than two groups: the block-wide phase only
+        let k = (1.0 / fec::qam16_signal_power(out).sqrt()) as f32;
+        for v in out.iter_mut() {
+            *v *= k;
+        }
+        return;
+    }
     let ph: Vec<f64> = (0..n)
         .map(|k| quad_phase(&out[k * g..(k + 1) * g]))
         .collect();

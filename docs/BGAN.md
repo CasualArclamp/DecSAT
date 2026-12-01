@@ -75,8 +75,12 @@ failed was such blocks. The receiver now gets what it can from the rest:
   when it plays a file as fast as possible) turns off the real-time
   governor, which otherwise drops frames and cuts the level search when
   decoding lags.
-- When the AVP names a block's level, the other levels are not tried. On
-  real captures this was most of the CPU, and it rescued nothing.
+- In a live decode, when the AVP names a block's level, the other levels
+  are not tried. On real captures this was most of the CPU, and it rescued
+  nothing. A file decode still tries every level, as before: on a whole
+  capture at ~5.7 dB (6520 blocks per carrier) that took 1.7 times the CPU
+  for the same blocks, but on a strong carrier, where the blocks that fail
+  are mostly ones the AVP names wrongly, it costs little and can rescue them.
 
 120 s of three carriers on that capture, blocks decoded by the level the
 AVP named (`decsat scan` on the whole 16 minutes, before and after, is
@@ -149,7 +153,8 @@ from real payloads, not from the BGAN spec. `layers/hc.rs` handles it:
 
 Contexts are kept per link connection and CID, TCP and non-TCP apart. Every
 rebuilt packet must pass its transport checksum before it is kept or moves a
-context on; a TCP packet that fails is tried with its deltas applied twice
+context on (a non-TCP packet with none to test, such as UDP with a zero
+checksum, is kept on its CID and generation alone; it moves no context); a TCP packet that fails is tried with its deltas applied twice
 and three times (RFC 2507's "twice" repair for lost packets). Not decoded:
 the D bit (compressed RTP or similar on top of UDP), and chains through
 tunnel or IPsec headers.
@@ -162,6 +167,14 @@ compressed non-TCP packets were rebuilt; of 123 compressed TCP packets 24
 were, 42 had no context and 57 followed a loss. With full headers restored and
 compressed packets rebuilt, the pcaps grew from 161, 37 and 141 packets to
 257, 61 and 149.
+
+Those figures were taken with RFC 1144's two special cases exchanged
+(SPECIAL_I is S W U, 0x0B; SPECIAL_D is S A W U, 0x0F). Corrected, the
+current payloads of three recordings give 26, 51 and 271 more TCP packets,
+and 34 fewer: packets the exchanged cases rebuilt with a wrong sequence or
+acknowledgement number that still passed the TCP checksum. A ones'-complement
+sum cannot tell an amount added to one 32-bit field from the same amount
+split between two, so the checksum does not catch every wrong rebuild.
 
 ### Segments that cannot be rebuilt
 

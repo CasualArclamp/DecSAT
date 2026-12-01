@@ -29,7 +29,10 @@
 //! full header sets it, a COMPRESSED_TCP or NODELTA packet moves a TCP one on.
 //! Every packet rebuilt from a context must pass its transport checksum,
 //! carried in the compressed header, before it is reported or updates the
-//! context. A TCP packet that fails is tried again with its deltas applied
+//! context. A non-TCP packet with no checksum to test (UDP whose checksum
+//! is zero in the context, or a bare IPv4 protocol other than ICMP) is
+//! accepted on its CID and generation alone, as RFC 2507 intends; such
+//! packets never update a context, so a wrong one cannot spoil the next. A TCP packet that fails is tried again with its deltas applied
 //! twice and three times (RFC 2507 clause 10.1, "twice": a lost packet with
 //! the same deltas). A compressed packet whose context was set before the
 //! recording began, or broken by losses the repair cannot bridge, is dropped.
@@ -165,10 +168,11 @@ const F_W: u8 = 0x02;
 const F_U: u8 = 0x01;
 const SPECIALS: u8 = F_S | F_A | F_W | F_U;
 /// Echoed interactive traffic: sequence and acknowledgement both move by
-/// the last packet's payload.
-const SPECIAL_I: u8 = F_S | F_A | F_W | F_U;
-/// Unidirectional data: the sequence number moves by the last payload.
-const SPECIAL_D: u8 = F_S | F_W | F_U;
+/// the last packet's payload (RFC 1144 clause 3.2.3: S, W and U set, 0x0B).
+const SPECIAL_I: u8 = F_S | F_W | F_U;
+/// Unidirectional data: the sequence number moves by the last payload
+/// (RFC 1144 clause 3.2.3: S, A, W and U set, 0x0F).
+const SPECIAL_D: u8 = F_S | F_A | F_W | F_U;
 
 /// A COMPRESSED_TCP header, parsed.
 struct TcpDeltas<'a> {
@@ -586,9 +590,10 @@ mod tests {
             b"world, again",
         ]);
         assert_eq!(d.packet(CONN, &c), Some(b.clone()));
-        // SPECIAL_D: seq moves by the last payload (12), window kept
+        // SPECIAL_D (S A W U, 0x0F; written out, not from the constant):
+        // seq moves by the last payload (12), ack and window kept
         let e = tcp(102, 1058, 5641, 512, false, 8, b"more");
-        let c = cat(&[&[PID_COMPRESSED_TCP, 7, SPECIAL_D], &tcp_ck(&e), b"more"]);
+        let c = cat(&[&[PID_COMPRESSED_TCP, 7, 0x0F], &tcp_ck(&e), b"more"]);
         assert_eq!(d.packet(CONN, &c), Some(e.clone()));
         // a lost packet with the same deltas (seq +4, id +1): repaired twice
         let g = tcp(104, 1066, 5641, 512, false, 8, b"next");
@@ -610,6 +615,22 @@ mod tests {
         let i = tcp(111, 1071, 5641, 600, false, 8, b"y");
         let c = cat(&[&[PID_COMPRESSED_TCP, 7, F_S], &tcp_ck(&i), &[1], b"y"]);
         assert_eq!(d.packet(CONN, &c), Some(i));
+    }
+
+    #[test]
+    fn compressed_tcp_special_i() {
+        // SPECIAL_I (S W U, 0x0B; echoed interactive traffic): seq and ack
+        // both move by the last payload (5), window kept, id +1
+        let mut d = Decompressor::new();
+        let a = tcp(100, 1000, 5000, 512, false, 7, b"hello");
+        assert!(d.packet(CONN, &full(&a, 0x0007)).is_some());
+        let b = tcp(101, 1005, 5005, 512, false, 7, b"abc");
+        let c = cat(&[&[PID_COMPRESSED_TCP, 7, 0x0B], &tcp_ck(&b), b"abc"]);
+        assert_eq!(d.packet(CONN, &c), Some(b.clone()));
+        // and again, by the 3 just sent
+        let e = tcp(102, 1008, 5008, 512, false, 7, b"de");
+        let c = cat(&[&[PID_COMPRESSED_TCP, 7, 0x0B], &tcp_ck(&e), b"de"]);
+        assert_eq!(d.packet(CONN, &c), Some(e));
     }
 
     #[test]

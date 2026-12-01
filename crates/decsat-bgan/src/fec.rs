@@ -94,7 +94,6 @@ impl BlockDecode {
 }
 
 /// Reusable per-thread scratch for [`decode_block`].
-#[derive(Default)]
 pub struct BlockScratch {
     turbo: TurboDecoder,
     llr: Vec<f32>,
@@ -109,9 +108,25 @@ pub struct BlockScratch {
 
 impl BlockScratch {
     pub fn new() -> Self {
-        let mut s = Self::default();
-        s.turbo.log_map = true;
-        s
+        Self::default()
+    }
+}
+
+impl Default for BlockScratch {
+    /// Log-MAP: [`decode_block`] scales its LLRs for it, not for max-log-MAP.
+    fn default() -> Self {
+        let mut turbo = TurboDecoder::default();
+        turbo.log_map = true;
+        Self {
+            turbo,
+            llr: Vec::new(),
+            ls: Vec::new(),
+            lp: Vec::new(),
+            lq: Vec::new(),
+            bits: Vec::new(),
+            post: Vec::new(),
+            dec_llr: Vec::new(),
+        }
     }
 }
 
