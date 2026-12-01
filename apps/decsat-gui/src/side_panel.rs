@@ -2398,17 +2398,30 @@ fn payload_rows(ui: &mut Ui, f: Option<&FecStats>) {
         if let Some(e) = &p.edmac {
             ui.label("Framing");
             ui.label(format!(
-                "EDMAC {} · {} frames · {} misaligned",
+                "{} {} · {} frames · {} misaligned · {} user bits",
+                e.mode.name(),
                 if e.locked { "aligned" } else { "searching" },
                 e.frames,
-                e.misses
+                e.misses,
+                e.user_bits
             ))
-            .on_hover_text(
-                "Comtech EDMAC, 21/20: 1008-bit frames of a 12-bit header, five \
-                 192-bit data blocks and 9-bit overhead groups between them (one \
-                 fixed, three carrying the modems' M&C channel).",
-            );
+            .on_hover_text(format!(
+                "Comtech {}: {} frame bits, {} user bits. Four 9-bit overhead groups \
+                 follow the first four 192-bit slots; the final slot is contiguous.",
+                e.mode.name(),
+                e.mode.frame_bits(),
+                e.mode.data_bits()
+            ));
             ui.end_row();
+            if e.mode.is_long() {
+                ui.label("User descrambler");
+                ui.label(
+                    p.edmac_descrambler
+                        .as_deref()
+                        .unwrap_or("searching (modem framing is locked separately)"),
+                );
+                ui.end_row();
+            }
         }
         if let Some(k) = &p.packets {
             ui.label("Packets");
@@ -2435,14 +2448,44 @@ fn payload_rows(ui: &mut Ui, f: Option<&FecStats>) {
             ));
             ui.end_row();
         }
-        if p.hdlc_good + p.hdlc_bad > 0 {
+        if p.hdlc_good + p.hdlc_bad + p.hdlc_flags > 0 {
             ui.label("HDLC");
-            ui.label(format!("{} frames · {} bad FCS", p.hdlc_good, p.hdlc_bad));
+            ui.label(format!(
+                "{} valid packets · {} rejected · {} flags ({} idle)",
+                p.hdlc_good, p.hdlc_bad, p.hdlc_flags, p.hdlc_idle_flags
+            ));
             ui.end_row();
         }
     }
+    if let Some(r) = f.and_then(|f| f.modem_rates.as_ref()) {
+        ui.label("FEC throughput");
+        ui.label(format!(
+            "{:.2} frames/s · {}",
+            r.fec_frames_per_second,
+            format::bitrate(r.information_bps)
+        ));
+        ui.end_row();
+        if f.and_then(|f| f.payload.as_ref())
+            .is_some_and(|p| p.edmac.is_some())
+        {
+            ui.label("User throughput");
+            ui.label(format!(
+                "{:.2} modem frames/s · {} (idle included)",
+                r.edmac_frames_per_second,
+                format::bitrate(r.user_bps)
+            ));
+            ui.end_row();
+        }
+    }
+    if let Some((path, bits)) = f.and_then(|f| f.user_file.as_ref()) {
+        ui.label("User bit file");
+        ui.label(format!("{} · {bits} bits", path.file_name().unwrap_or_default().to_string_lossy()))
+            .on_hover_text("One 0/1 byte per user bit, after EDMAC overhead removal and before inner descrambling. Written live on Record.");
+        ui.end_row();
+    }
     if let Some(f) = f
         && f.payload_bps > 0.0
+        && f.modem_rates.is_none()
     {
         ui.label("Data rate");
         ui.label(format::bitrate(f.payload_bps));

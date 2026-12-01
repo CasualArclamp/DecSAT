@@ -909,6 +909,15 @@ pub(crate) fn report(st: &VfoStatus) {
                 .map_or(String::new(), |o| format!(", overhead {o:06X}h"))
         );
     }
+    if let Some(r) = &f.modem_rates {
+        println!(
+            "modem throughput: FEC {:.2} frames/s, {:.2} kbit/s information; EDMAC {:.2} frames/s, {:.2} kbit/s user (including idle)",
+            r.fec_frames_per_second,
+            r.information_bps / 1e3,
+            r.edmac_frames_per_second,
+            r.user_bps / 1e3
+        );
+    }
     if let Some(u) = &f.uw {
         println!(
             "framing: {} · UW {} · {} frames, {} missed, {} slips, {} relocks",
@@ -1825,12 +1834,23 @@ pub(crate) fn print_payload(p: &decsat_modem::payload::PayloadStats) {
     }
     if let Some(e) = &p.edmac {
         println!(
-            "  edmac framing: {}{}, {} frames, {} with their fixed bits wrong, {} losses",
+            "  {} framing ({} bits): {}{}, {} frames, {} user bits, {} with their fixed bits wrong, {} losses",
+            e.mode.name(),
+            e.mode.frame_bits(),
             if e.locked { "aligned" } else { "searching" },
             if e.inverted { " (inverted)" } else { "" },
             e.frames,
+            e.user_bits,
             e.misses,
             e.losses
+        );
+        println!(
+            "  user descrambler: {}; HDLC {} flags ({} idle), {} valid packets, {} rejected",
+            p.edmac_descrambler.as_deref().unwrap_or("not established"),
+            p.hdlc_flags,
+            p.hdlc_idle_flags,
+            p.hdlc_good,
+            p.hdlc_bad
         );
     }
     if let Some(k) = &p.packets {

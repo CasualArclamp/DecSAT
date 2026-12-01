@@ -44,6 +44,8 @@ use crate::paradise::EscRx;
 use crate::slotpkt::SlotRx;
 use crate::tpc2964::{PERIOD, additive_sequence_from};
 
+mod edmac_data;
+
 /// How the data might be scrambled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Descrambler {
@@ -213,6 +215,10 @@ pub struct Hdlc {
     open: bool,
     pub good: u64,
     pub bad: u64,
+    /// Flags seen, and flags immediately following another flag. Neither
+    /// counter implies that a packet's FCS passed.
+    pub flags: u64,
+    pub idle_flags: u64,
 }
 
 /// Which FCS a frame carried.
@@ -263,7 +269,7 @@ impl Hdlc {
     pub fn push(&mut self, bits: &[u8], out: &mut Vec<(Vec<u8>, Fcs)>) {
         for &b in bits {
             if b == 1 {
-                self.ones += 1;
+                self.ones = self.ones.saturating_add(1);
                 if self.ones > 6 {
                     // Abort (or idle ones): drop the frame until a flag.
                     self.open = false;
@@ -277,6 +283,10 @@ impl Hdlc {
                         // A flag, 01111110: its first seven bits went in.
                         let n = self.bits.len().saturating_sub(7);
                         self.bits.truncate(n);
+                        self.flags += 1;
+                        if self.open && self.bits.is_empty() {
+                            self.idle_flags += 1;
+                        }
                         if self.open {
                             self.close(out);
                         }
@@ -498,6 +508,9 @@ pub struct PayloadOut {
     /// Paradise closed network plus ESC: the data bits and the ESC bits
     /// (0/1) with the overhead taken out.
     pub inner: Vec<u8>,
+    /// Live EDMAC user bits, one byte (0/1) per bit, after polarity
+    /// correction and overhead removal, before any inner descrambler.
+    pub user_bits: Vec<u8>,
     pub esc: Vec<u8>,
     /// The descrambled data, MSB first, while the format is unknown or for
     /// recording.
@@ -516,6 +529,7 @@ impl PayloadOut {
         self.slots.clear();
         self.bsc.clear();
         self.inner.clear();
+        self.user_bits.clear();
         self.esc.clear();
         self.raw.clear();
         self.mpa.clear();
@@ -527,7 +541,16 @@ pub struct PayloadStats {
     /// Found, and how: e.g. "HDLC (FCS-16), not scrambled".
     pub found: Option<String>,
     pub hdlc_good: u64,
+    /// Rejected segments between flags, including malformed or short frames.
     pub hdlc_bad: u64,
+    #[serde(default)]
+    pub hdlc_flags: u64,
+    #[serde(default)]
+    pub hdlc_idle_flags: u64,
+    /// Inner descrambler supported by HDLC FCS/idle evidence. Modem
+    /// framing alone cannot establish this.
+    #[serde(default)]
+    pub edmac_descrambler: Option<String>,
     pub ts_packets: u64,
     /// E1 framing, when that is what the data are.
     pub e1: Option<crate::e1::E1Stats>,
@@ -561,6 +584,9 @@ pub struct PayloadStats {
 /// Frames of data gathered before probing, and the most kept.
 const PROBE_MIN: usize = 4;
 const PROBE_MAX: usize = 32;
+/// Long modem frames to observe before choosing among outer readings,
+/// regardless of the FEC block size (TPC 2964 or the larger TPC 7/8).
+const EDMAC_LONG_PROBE_FRAMES: u64 = 12;
 /// Modem frames the chosen Paradise framing may stay lost before the format
 /// is searched for again (it realigns itself within a few groups when the
 /// rails still line up as they did).
@@ -641,6 +667,7 @@ pub struct PayloadRx {
     slots: SlotRx,
     bsc: BscRx,
     edmac: EdmacRx,
+    edmac_data: edmac_data::UserRx,
     packets: EthBlockRx,
     /// HDLC on an inverted line, inside EDMAC framing.
     hdlc_inverted: Hdlc,
@@ -688,7 +715,8 @@ impl PayloadRx {
             ibs: IbsRx::new(),
             slots: SlotRx::new(),
             bsc: BscRx::new(),
-            edmac: EdmacRx::new(),
+            edmac: EdmacRx::new().with_validator(edmac_data::framing_score),
+            edmac_data: edmac_data::UserRx::default(),
             packets: EthBlockRx::new(),
             hdlc_inverted: Hdlc::default(),
             raw_bits: Vec::new(),
@@ -793,7 +821,7 @@ impl PayloadRx {
             let mut slo = Vec::new();
             let mut bs = BscRx::new();
             let mut bso = Vec::new();
-            let mut ed = EdmacRx::new();
+            let mut ed = EdmacRx::new().with_validator(edmac_data::framing_score);
             let mut mp = crate::mpa::MpaRx::new();
             let mut mpo = Vec::new();
             // HDLC on the inverted line: differential decoding reads an
@@ -907,7 +935,22 @@ impl PayloadRx {
                 ),
                 // Frames whose fixed bits checked.
                 (
-                    framed(ed.stats.frames * crate::edmac::FRAME as u64),
+                    framed(ed.stats.exact_frames * ed.stats.mode.frame_bits() as u64)
+                        .map(|n| {
+                            n + if ed.payload_evidence() > 0 {
+                                held_bits
+                            } else {
+                                0
+                            }
+                        })
+                        // A self-synchronising reading can momentarily
+                        // resemble the headers of an additive-scrambled
+                        // idle link. Let several FEC/EDMAC boundaries pass.
+                        .filter(|_| {
+                            !ed.stats.mode.is_long()
+                                || held_bits
+                                    >= EDMAC_LONG_PROBE_FRAMES * ed.stats.mode.frame_bits() as u64
+                        }),
                     Format::Edmac,
                 ),
                 // MPEG audio frames, each found where the last one's length
@@ -1033,6 +1076,8 @@ impl PayloadRx {
                 self.hdlc.push(&bits, &mut out.frames);
                 self.stats.hdlc_good = self.hdlc.good;
                 self.stats.hdlc_bad = self.hdlc.bad;
+                self.stats.hdlc_flags = self.hdlc.flags;
+                self.stats.hdlc_idle_flags = self.hdlc.idle_flags;
             }
             Format::Ts => {
                 self.ts.push(&bits, &mut out.ts);
@@ -1117,6 +1162,18 @@ impl PayloadRx {
                 let mut mc = Vec::new();
                 self.edmac.push(&bits, &mut data, &mut mc);
                 self.stats.edmac = Some(self.edmac.stats.clone());
+                out.user_bits.extend_from_slice(&data);
+                let mode = self.edmac.stats.mode;
+                // The long frames may have a second, frame-synchronous scrambler.
+                // Try known readings; do not invent a proprietary sequence.
+                let mut decoded = Vec::new();
+                if mode.is_long() {
+                    for frame in data.chunks_exact(mode.data_bits()) {
+                        self.edmac_data.push(frame, mode, &mut decoded);
+                    }
+                    self.stats.edmac_descrambler = self.edmac_data.found.clone();
+                    data = decoded;
+                }
                 // Inside: bridged Ethernet in packet blocks, or HDLC either
                 // way up.
                 let mut eth = Vec::new();
@@ -1126,23 +1183,37 @@ impl PayloadRx {
                 let inverted: Vec<u8> = data.iter().map(|b| b ^ 1).collect();
                 self.hdlc_inverted.push(&inverted, &mut out.frames);
                 self.stats.hdlc_good = self.hdlc.good + self.hdlc_inverted.good;
+                // Count diagnostics on the reading best supported by
+                // packets or repeated flags, not both polarities added.
+                let h = if (self.hdlc.good, self.hdlc.idle_flags)
+                    >= (self.hdlc_inverted.good, self.hdlc_inverted.idle_flags)
+                {
+                    &self.hdlc
+                } else {
+                    &self.hdlc_inverted
+                };
+                self.stats.hdlc_bad = h.bad;
+                self.stats.hdlc_flags = h.flags;
+                self.stats.hdlc_idle_flags = h.idle_flags;
                 if self.packets.stats.blocks > 0 {
                     self.stats.packets = Some(self.packets.stats.clone());
                 }
                 // Say what is inside once something is.
                 let inside = if self.packets.stats.frames > 0 {
-                    Some(PACKETS)
+                    PACKETS
                 } else if self.stats.hdlc_good > 0 {
-                    Some(" → HDLC")
+                    " → HDLC"
+                } else if self.stats.hdlc_idle_flags >= 64 {
+                    " → HDLC-style idle flags (no valid packets yet)"
                 } else {
-                    None
+                    PACKETS_WAIT
                 };
-                if let Some(inside) = inside
-                    && let Some(f) = &mut self.stats.found
-                    && f.contains(PACKETS_WAIT)
-                {
-                    *f = f.replacen(PACKETS_WAIT, inside, 1);
-                }
+                self.stats.found = Some(format!(
+                    "Comtech {} framing ({} bits){inside}{}",
+                    mode.name(),
+                    mode.frame_bits(),
+                    self.e1_how
+                ));
                 // The M&C channel, and the data for the text finder.
                 out.esc.extend_from_slice(&mc);
                 out.inner.extend_from_slice(&data);
@@ -1189,6 +1260,244 @@ impl PayloadRx {
 mod tests {
     use super::*;
     use crate::tpc2964::tests::rng;
+
+    #[test]
+    fn hdlc_idle_flags_are_not_packets() {
+        let flags: Vec<u8> = (0..100).flat_map(|_| [0, 1, 1, 1, 1, 1, 1, 0]).collect();
+        let mut hdlc = Hdlc::default();
+        let mut packets = Vec::new();
+        for bits in flags.chunks(13) {
+            hdlc.push(bits, &mut packets);
+        }
+        assert_eq!(hdlc.flags, 100);
+        assert_eq!(hdlc.idle_flags, 99);
+        assert_eq!((hdlc.good, hdlc.bad), (0, 0));
+        assert!(packets.is_empty());
+    }
+
+    #[test]
+    fn edmac2_measured_scrambler_resolves_a_periodic_word_in_idle_data() {
+        use crate::edmac::{DATA2, Mode, frame2};
+        let flag = [0, 1, 1, 1, 1, 1, 1, 0];
+        let mut data: Vec<u8> = (0..20 * DATA2).map(|i| flag[(i + 5) % 8]).collect();
+        let packets: Vec<Vec<u8>> = (0..6u8)
+            .map(|n| vec![0xff, 3, 0, 0x21, n, 0x7e, 0xff])
+            .collect();
+        for p in &packets {
+            hdlc_frame(p, &mut data);
+        }
+        while data.len() < 32 * DATA2 {
+            data.extend(flag);
+        }
+        data.truncate(32 * DATA2);
+        let sequence = crate::edmac::additive_sequence();
+        let mask: Vec<u8> = Mode::Edmac2
+            .data_ranges()
+            .into_iter()
+            .flat_map(|r| sequence[r].iter().copied())
+            .collect();
+        let mut wire = Vec::new();
+        for frame in data.as_chunks::<DATA2>().0 {
+            let sent: Vec<u8> = frame.iter().zip(&mask).map(|(a, b)| a ^ b).collect();
+            frame2(&sent, &[0; 36], &mut wire);
+        }
+        // This is the ambiguity in the recording: idle plus the fixed
+        // sequence also makes the complementary header 192 bits earlier.
+        let false_word = wire[2736..2748]
+            .iter()
+            .fold(0u16, |a, b| (a << 1) | u16::from(*b));
+        assert_eq!(false_word, 0x173);
+        assert!(
+            edmac_data::framing_score(Mode::Edmac2, &wire[..4 * crate::edmac::FRAME2], false)
+                > 10_000
+        );
+        for frame_len in [crate::tpc2964::DATA, crate::tpc78::DATA] {
+            for inverted in [false, true] {
+                let mut raw = wire[2110..].to_vec();
+                if inverted {
+                    raw.iter_mut().for_each(|b| *b ^= 1);
+                }
+                let kind = Descrambler::Additive {
+                    last: false,
+                    reversed: true,
+                    early: false,
+                };
+                let sent = scramble(kind, frame_len, &raw);
+                let mut rx = PayloadRx::new(frame_len);
+                let mut out = PayloadOut::default();
+                let (mut got, mut inner) = (Vec::new(), Vec::new());
+                for frame in sent.chunks(frame_len) {
+                    out.clear();
+                    rx.push(frame, &mut out);
+                    got.extend(out.frames.iter().map(|p| p.0.clone()));
+                    inner.extend_from_slice(&out.inner);
+                }
+                assert_eq!(got, packets, "{:?}", rx.stats);
+                assert_eq!(inner, data[DATA2..]);
+                let ed = rx.stats.edmac.as_ref().unwrap();
+                assert_eq!((ed.frames, ed.misses, ed.losses), (31, 0, 0));
+                assert_eq!(ed.inverted, inverted);
+                assert!(
+                    rx.stats
+                        .edmac_descrambler
+                        .as_deref()
+                        .unwrap()
+                        .contains("(9,11)/249h")
+                );
+            }
+        }
+    }
+
+    /// A 3072-bit frame (Rate 5/16 BPSK Turbo) with the measured inner
+    /// sequence, under an outer additive scrambler: the probe waits for
+    /// twelve of the longer frames and then finds the HDLC inside.
+    #[test]
+    fn edmac_3072_frames_carry_hdlc_through_both_scrambling_layers() {
+        use crate::edmac::{Mode, frame_long};
+        const L: usize = crate::tpc2964::DATA;
+        let mode = Mode::Long3072;
+        let n = mode.data_bits();
+        let flag = [0, 1, 1, 1, 1, 1, 1, 0];
+        let mut data: Vec<u8> = (0..10 * n).map(|i| flag[i % 8]).collect();
+        let packets: Vec<Vec<u8>> = (0..6u8)
+            .map(|k| vec![0xff, 3, 0, 0x21, k, 0x7e, 0xff])
+            .collect();
+        for p in &packets {
+            hdlc_frame(p, &mut data);
+        }
+        while data.len() < 26 * n {
+            data.extend(flag);
+        }
+        data.truncate(26 * n);
+        let seq = crate::edmac::additive_sequence();
+        let mask: Vec<u8> = mode
+            .data_ranges()
+            .into_iter()
+            .flat_map(|r| seq[r].iter().copied())
+            .collect();
+        let mut wire = Vec::new();
+        for f in data.chunks(n) {
+            let sent: Vec<u8> = f.iter().zip(&mask).map(|(a, b)| a ^ b).collect();
+            frame_long(mode, &sent, &[0; 36], &mut wire);
+        }
+        let outer = Descrambler::Additive {
+            last: true,
+            reversed: false,
+            early: false,
+        };
+        let sent = scramble(outer, L, &wire);
+        let mut rx = PayloadRx::new(L);
+        let mut out = PayloadOut::default();
+        let mut got = Vec::new();
+        for bits in sent.chunks(L) {
+            out.clear();
+            rx.push(bits, &mut out);
+            got.extend(out.frames.iter().map(|p| p.0.clone()));
+        }
+        assert_eq!(rx.format(), Some(Format::Edmac), "{:?}", rx.stats);
+        let ed = rx.stats.edmac.as_ref().unwrap();
+        assert_eq!(ed.mode, mode);
+        assert_eq!(ed.user_bits, ed.frames * n as u64);
+        assert!(
+            rx.stats
+                .edmac_descrambler
+                .as_deref()
+                .is_some_and(|d| d.contains("(9,11)/249h")),
+            "{:?}",
+            rx.stats
+        );
+        assert_eq!(got, packets);
+        assert!(
+            rx.stats
+                .found
+                .as_deref()
+                .is_some_and(|f| f.contains("3072 bits") && f.contains(" → HDLC"))
+        );
+    }
+
+    #[test]
+    fn edmac2_idle_then_hdlc_traffic_through_both_scrambling_layers() {
+        use crate::edmac::{DATA2, frame2};
+        const L: usize = crate::tpc2964::DATA;
+        for clock_overhead in [false, true] {
+            let mut data: Vec<u8> = (0..14 * DATA2 / 8)
+                .flat_map(|_| [0, 1, 1, 1, 1, 1, 1, 0])
+                .collect();
+            let packets: Vec<Vec<u8>> = (0..5u8)
+                .map(|k| vec![0xff, 3, 0, 0x21, k, 0x7e, 0xff])
+                .collect();
+            for p in &packets {
+                hdlc_frame(p, &mut data);
+            }
+            while data.len() < 24 * DATA2 {
+                data.extend([0, 1, 1, 1, 1, 1, 1, 0]);
+            }
+            let sequence = crate::tpc2964::additive_sequence(
+                false,
+                true,
+                if clock_overhead {
+                    crate::edmac::FRAME2
+                } else {
+                    DATA2
+                },
+            );
+            let mask: Vec<u8> = if clock_overhead {
+                crate::edmac::Mode::Edmac2
+                    .data_ranges()
+                    .into_iter()
+                    .flat_map(|r| sequence[r].iter().copied())
+                    .collect()
+            } else {
+                sequence
+            };
+            let mut wire = Vec::new();
+            for f in data.as_chunks::<DATA2>().0 {
+                let scrambled: Vec<u8> = f.iter().zip(&mask).map(|(b, s)| b ^ s).collect();
+                frame2(&scrambled, &[0; 36], &mut wire);
+            }
+            let outer = Descrambler::Additive {
+                last: true,
+                reversed: false,
+                early: false,
+            };
+            let sent = scramble(outer, L, &wire);
+            let mut rx = PayloadRx::new(L);
+            let mut out = PayloadOut::default();
+            let (mut got, mut user) = (Vec::new(), Vec::new());
+            let mut saw_idle = false;
+            for bits in sent.chunks(L) {
+                out.clear();
+                rx.push(bits, &mut out);
+                if rx.stats.hdlc_idle_flags > 64 && rx.stats.hdlc_good == 0 {
+                    saw_idle = true;
+                }
+                got.extend(out.frames.iter().map(|p| p.0.clone()));
+                user.extend_from_slice(&out.user_bits);
+            }
+            assert!(saw_idle, "{:?}", rx.stats);
+            assert_eq!(rx.format(), Some(Format::Edmac));
+            assert_eq!(
+                rx.stats.edmac.as_ref().unwrap().mode,
+                crate::edmac::Mode::Edmac2
+            );
+            assert!(rx.stats.edmac_descrambler.is_some(), "{:?}", rx.stats);
+            assert_eq!(got, packets);
+            assert_eq!(rx.stats.hdlc_good, 5);
+            assert_eq!(rx.stats.hdlc_bad, 0);
+            assert!(rx.stats.found.as_ref().unwrap().contains(" → HDLC"));
+            assert!(
+                !rx.stats
+                    .found
+                    .as_ref()
+                    .unwrap()
+                    .contains("no valid packets")
+            );
+            assert_eq!(
+                user.len(),
+                rx.stats.edmac.as_ref().unwrap().user_bits as usize
+            );
+        }
+    }
 
     /// A scrambler matching each descrambler, for tests.
     fn scramble(kind: Descrambler, frame_len: usize, bits: &[u8]) -> Vec<u8> {

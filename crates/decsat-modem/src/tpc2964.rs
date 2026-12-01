@@ -895,6 +895,7 @@ impl TpcRx {
             let s0 = self.held.len() - span;
             let mut bits = Vec::with_capacity(span * per);
             // A labelled loop: `break 'search` leaves both loops at once.
+            let mut best_errors = u32::MAX;
             'search: for o in self.orientations() {
                 bits.clear();
                 for &s in &self.held[s0..] {
@@ -904,12 +905,27 @@ impl TpcRx {
                     // This code's window: its newest `need` symbols.
                     let base = (span - self.need(c)) * per;
                     let f = c.frame();
-                    let hit = (0..f).find(|&off| {
-                        (0..UW_FRAMES).all(|m| uw_errors(c, &bits, base + off + m * f) <= UW_ERRORS)
-                    });
-                    if let Some(off) = hit {
-                        found = Some((c, o, s0 * per + base + off));
-                        break 'search;
+                    for off in 0..f {
+                        let mut errors = 0;
+                        let mut valid = true;
+                        for m in 0..UW_FRAMES {
+                            let e = uw_errors(c, &bits, base + off + m * f);
+                            if e > UW_ERRORS {
+                                valid = false;
+                                break;
+                            }
+                            errors += e;
+                        }
+                        // Repeated idle codewords can contain a near-UW at
+                        // the same wrong offset every frame. Prefer the
+                        // strongest periodic word across all orientations.
+                        if valid && errors < best_errors {
+                            best_errors = errors;
+                            found = Some((c, o, s0 * per + base + off));
+                            if errors == 0 {
+                                break 'search;
+                            }
+                        }
                     }
                 }
             }
@@ -1162,6 +1178,25 @@ impl TpcRx {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn strongest_periodic_uw_wins_over_an_earlier_repeating_near_match() {
+        let mut bits = vec![0; 8 * FRAME];
+        for frame in bits.as_chunks_mut::<FRAME>().0 {
+            for i in 0..UW_LEN {
+                let b = ((UW >> (UW_LEN - 1 - i)) & 1) as u8;
+                frame[i] = b;
+                frame[100 + i] = b;
+            }
+            frame[0] ^= 1;
+        }
+        let mut symbols = Vec::new();
+        modulate(&bits, Modulation::Qpsk, &mut symbols);
+        let mut rx = TpcRx::new(Modulation::Qpsk);
+        rx.add(&symbols);
+        assert!(rx.find_uw());
+        assert_eq!(rx.lock.unwrap().1 % FRAME, 100);
+    }
 
     pub(crate) fn rng(seed: u64) -> impl FnMut() -> u64 {
         let mut s = seed | 1;
