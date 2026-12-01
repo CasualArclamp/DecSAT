@@ -46,7 +46,7 @@ impl UserRx {
         for inverted in [false, true] {
             let seq = crate::edmac::additive_sequence();
             readings.push(Reading {
-                running: Running::new(Descrambler::None, false, 0, mode.data_bits()),
+                running: Running::new(Descrambler::None, false, 0, mode.data_bits(), &[]),
                 inverted,
                 mask: Some(
                     mode.data_ranges()
@@ -74,6 +74,7 @@ impl UserRx {
                             } else {
                                 mode.data_bits()
                             },
+                            &[],
                         );
                         if frame_clock {
                             running.seq = mode
