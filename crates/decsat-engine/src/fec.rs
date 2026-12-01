@@ -324,6 +324,15 @@ fn build_code(pls: PlsInfo) -> Option<Code> {
     })
 }
 
+/// Measured modem throughput over signal time, including idle fill.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ModemRates {
+    pub fec_frames_per_second: f64,
+    pub information_bps: f64,
+    pub edmac_frames_per_second: f64,
+    pub user_bps: f64,
+}
+
 /// What a VFO's FEC has done, for display.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FecStats {
@@ -360,6 +369,8 @@ pub struct FecStats {
     /// Useful bit rate (BBHEADER DFL) over the last couple of seconds of
     /// signal, bits per second.
     pub payload_bps: f64,
+    #[serde(default)]
+    pub modem_rates: Option<ModemRates>,
     /// Fraction of real time the FEC thread is busy.
     pub load: f32,
     /// Good TS-mode frames.
@@ -395,6 +406,10 @@ pub struct FecStats {
     pub payload: Option<decsat_modem::payload::PayloadStats>,
     /// The raw data file (TPC 2964, while recording) and its bytes.
     pub raw_file: Option<(PathBuf, u64)>,
+    /// EDMAC user bits after overhead removal, before inner descrambling:
+    /// a byte (0/1) per bit, written live alongside the ordinary recording.
+    #[serde(default)]
+    pub user_file: Option<(PathBuf, u64)>,
     pub raw_active: bool,
     /// Recordings started by activity in the TDM multiplex.
     pub raw_triggered: u64,
@@ -3015,6 +3030,7 @@ fn run(
     let mut roll_off = RollOffReader::new();
     // Payload rate window: DFL bits and signal seconds.
     let (mut win_bits, mut win_secs) = (0f64, 0f64);
+    let (mut win_modem_frames, mut win_edmac_frames, mut win_user_bits) = (0u64, 0u64, 0u64);
     let mut busy = 0f64;
     let mut dvbs: Option<decsat_modem::dvbs::DvbsRx> = None;
     let mut dvbs_out = Vec::new();
@@ -3039,6 +3055,7 @@ fn run(
     let mut payload_spec = String::new();
     let mut payload_out = decsat_modem::payload::PayloadOut::default();
     let mut raw = RawFile::default();
+    let mut user_raw = RawFile::default();
     let mut tpc_text: Option<decsat_modem::text::TextFinder> = None;
     let mut e1: Option<E1Stage> = None;
     let mut programme: Option<crate::programme::ProgrammeStage> = None;
@@ -3257,12 +3274,21 @@ fn run(
                     tdm_active_until = frames + 5000;
                 }
                 raw.follow(&o, tag, frames < tdm_active_until);
+                if user_raw.path.is_some() {
+                    user_raw.follow(&o, "edmac-user-bits", frames < tdm_active_until);
+                }
+                let edmac_before = pay.stats.edmac.as_ref().map_or(0, |e| e.frames);
                 for (i, data) in tpc_frames.iter().enumerate() {
                     payload_out.clear();
                     // A frame the TPC failed on is not judged as fill.
                     let decoded = tpc_ok.get(i).copied().unwrap_or(true);
                     pay.push_frame(data, decoded, &mut payload_out);
                     raw.write(&payload_out.raw);
+                    if !payload_out.user_bits.is_empty() {
+                        user_raw.follow(&o, "edmac-user-bits", frames < tdm_active_until);
+                        user_raw.write(&payload_out.user_bits);
+                    }
+                    win_user_bits += payload_out.user_bits.len() as u64;
                     // Unknown format: look for text in every reading of
                     // the bits (once known, the TS or IP stage looks).
                     // Unknown format, or framing whose contents are not
@@ -3415,11 +3441,27 @@ fn run(
                 busy = 0.95 * busy + 0.05 * (used / secs.max(1e-9));
                 win_secs += secs;
                 win_bits += (tpc_frames.len() * block) as f64;
+                win_modem_frames += tpc_frames.len() as u64;
+                win_edmac_frames += pay
+                    .stats
+                    .edmac
+                    .as_ref()
+                    .map_or(0, |e| e.frames)
+                    .saturating_sub(edmac_before);
                 let mut s = stats.lock().unwrap();
                 s.load = busy as f32;
+                if win_secs >= 2.0 || (s.modem_rates.is_none() && win_secs > 0.2) {
+                    s.modem_rates = Some(ModemRates {
+                        fec_frames_per_second: win_modem_frames as f64 / win_secs,
+                        information_bps: win_bits / win_secs,
+                        edmac_frames_per_second: win_edmac_frames as f64 / win_secs,
+                        user_bps: win_user_bits as f64 / win_secs,
+                    });
+                }
                 if win_secs >= 2.0 {
                     s.payload_bps = win_bits / win_secs;
                     (win_bits, win_secs) = (0.0, 0.0);
+                    (win_modem_frames, win_edmac_frames, win_user_bits) = (0, 0, 0);
                 } else if s.payload_bps == 0.0 && win_secs > 0.2 {
                     s.payload_bps = win_bits / win_secs;
                 }
@@ -3479,6 +3521,7 @@ fn run(
                     s.programme = Some(stage.view(pay.stats.ibs_sync.clone()));
                 }
                 s.raw_file = raw.path.clone().map(|p| (p, raw.bytes));
+                s.user_file = user_raw.path.clone().map(|p| (p, user_raw.bytes));
                 s.raw_triggered = raw.triggered;
                 s.raw_active = raw.file.is_some();
                 if let Some(stage) = ts.get_mut(&0) {
@@ -4104,6 +4147,70 @@ mod tests {
             p.found.as_deref().is_some_and(|f| f.contains("taps 3, 20")),
             "{p:?}"
         );
+    }
+
+    /// Idle EDMAC-2 still has FEC and user throughput. Recording the bits
+    /// does not depend on a valid network packet arriving.
+    #[test]
+    fn edmac2_idle_has_throughput_and_a_live_user_bit_file() {
+        use decsat_modem::edmac::{self, DATA2, Mode};
+        use decsat_modem::tpc2964::{self, Structure, TpcTx};
+        let seq = edmac::additive_sequence();
+        let mask: Vec<u8> = Mode::Edmac2
+            .data_ranges()
+            .into_iter()
+            .flat_map(|r| seq[r].iter().copied())
+            .collect();
+        let data: Vec<u8> = (0..DATA2)
+            .map(|i| [0, 1, 1, 1, 1, 1, 1, 0][(i + 5) % 8] ^ mask[i])
+            .collect();
+        let mut wire = Vec::new();
+        for _ in 0..64 {
+            edmac::frame2(&data, &[0; 36], &mut wire);
+        }
+        let outer = tpc2964::additive_sequence(false, true, tpc2964::DATA);
+        let tx = TpcTx::new(Structure::TEST);
+        let mut symbols = Vec::new();
+        for frame in wire.as_chunks::<{ tpc2964::DATA }>().0 {
+            let data: Vec<u8> = frame.iter().zip(&outer).map(|(a, b)| a ^ b).collect();
+            let mut coded = Vec::new();
+            tx.frame(&data, &mut coded);
+            tpc2964::modulate(&coded, decsat_core::Modulation::Qpsk, &mut symbols);
+        }
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("decsat-edmac2-{}-{stamp}", std::process::id()));
+        let o = FecOutput {
+            record: true,
+            dir: dir.clone(),
+            ..Default::default()
+        };
+        let w = FecWorker::spawn(347_041.0, o, Pending::default()).lossless(true);
+        for c in symbols.chunks(4096) {
+            w.offer_tpc(c.to_vec(), decsat_core::Modulation::Qpsk);
+        }
+        let stats = Arc::clone(&w.stats);
+        drop(w);
+        let s = stats.lock().unwrap();
+        let p = s.payload.as_ref().unwrap();
+        assert!(p.edmac.as_ref().unwrap().locked);
+        assert!(p.hdlc_idle_flags > 100);
+        assert_eq!(p.hdlc_good, 0);
+        let rates = s.modem_rates.as_ref().unwrap();
+        assert!(rates.information_bps > 400_000.0, "{rates:?}");
+        assert!(rates.user_bps > 350_000.0, "{rates:?}");
+        assert!(rates.fec_frames_per_second > 180.0, "{rates:?}");
+        let (path, bits) = s.user_file.as_ref().unwrap();
+        let recorded = std::fs::read(path).unwrap();
+        assert_eq!(recorded.len() as u64, *bits);
+        assert_eq!(*bits, p.edmac.as_ref().unwrap().user_bits);
+        assert!(recorded.iter().all(|&b| b <= 1));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&s.raw_file.as_ref().unwrap().0).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// A deleted VFO's FEC thread leaves its queue: told to quit, it

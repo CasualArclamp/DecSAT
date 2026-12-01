@@ -40,6 +40,9 @@ pub struct PayloadArgs {
     /// multiplex, or multiplexes, as they come.
     #[arg(long)]
     pub inner_out: Option<PathBuf>,
+    /// Write EDMAC user bits before inner descrambling (one 0/1 byte per bit).
+    #[arg(long)]
+    pub user_bits_out: Option<PathBuf>,
     /// Write the voice here (.wav, 8 kHz), silence between its speech: a
     /// faster link's call, or the G.728 in timeslot packets (every channel
     /// mixed).
@@ -88,6 +91,12 @@ pub fn run(a: &PayloadArgs) -> Result<()> {
     }
     .with_descrambler(spec.as_ref());
     let mut out = PayloadOut::default();
+    let mut user_bits = match &a.user_bits_out {
+        Some(path) => Some(std::io::BufWriter::new(
+            std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?,
+        )),
+        None => None,
+    };
     let mut tdm = TdmRx::new();
     let mut fast: Option<decsat_modem::tdmfast::FastRx> = None;
     // The timeslot's HDLC frames (bridged Ethernet), for the summary, and
@@ -117,9 +126,14 @@ pub fn run(a: &PayloadArgs) -> Result<()> {
         None => None,
     };
     let start = std::time::SystemTime::now();
-    for (k, frame) in bits.chunks_exact(a.frame_bits).enumerate() {
+    // The final partial FEC block can still complete an inner modem frame.
+    for (k, frame) in bits.chunks(a.frame_bits).enumerate() {
         out.clear();
         pay.push(frame, &mut out);
+        if let Some(file) = &mut user_bits {
+            use std::io::Write;
+            file.write_all(&out.user_bits)?;
+        }
         if a.hdlc_out.is_some() {
             // The frames only say which modem frame they ended in, so the
             // time is that frame's end — good to a frame.
@@ -226,6 +240,10 @@ pub fn run(a: &PayloadArgs) -> Result<()> {
         a.bit_rate / 1e3
     );
     crate::decode::print_payload(&pay.stats);
+    if let Some(file) = &mut user_bits {
+        use std::io::Write;
+        file.flush()?;
+    }
     if pay.stats.bsc.is_some() || radar.view().messages > 0 {
         crate::decode::print_radar(&radar.view());
         if let Some(p) = &a.radar_out {
