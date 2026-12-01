@@ -1,22 +1,34 @@
+<!-- made by CasualArclamp -->
 # EDMAC-2 receive support
 
-The SCPC TPC receiver automatically distinguishes legacy EDMAC (1008 bits,
-960 user bits) from EDMAC-2 (2928 bits, 2880 user bits). No new QPSK
-demodulator or GNU Radio flowgraph is required.
+The SCPC TPC receiver finds the EDMAC frame length automatically:
 
-Comtech's [Modem Frame Types and Applications, Figure 1](https://www.comtechefdata.com/files/appnotes-pdf/Modem%20Frame%20Types%20and%20Applications.pdf)
+| Frame | User bits | Used by | Shown as |
+|---|---|---|---|
+| 1008 bits | 960 | EDMAC (21/20, 5 %) | EDMAC |
+| 2928 bits | 2880 | EDMAC-2; EDMAC above 2048 kbit/s and on Rate 21/44 BPSK Turbo | EDMAC-2 |
+| 3072 bits | 3024 | EDMAC on Rate 5/16 BPSK Turbo | EDMAC (3072-bit) |
+
+Each frame has 48 overhead bits: a 12-bit sync word and 36 further bits.
+The Comtech CDM-QX manual (chapter 10, p. 10-1) and the CDM-550T manual
+(chapter 11, p. 11-1) give these lengths. The EDMAC demodulator and TPC
+decoder are the same as before.
+
+Comtech's application note "Modem Frame Types and Applications", Figure 1,
 defines a 12-bit sync word, four 192-bit payload slots followed by 9-bit
 overhead fields, and a final 2112-bit payload slot. In zero-based indexing,
 the overhead fields start at 204, 405, 606 and 807. The long final slot is
-contiguous. The 3072-bit BPSK variant is not implemented.
+contiguous.
 
-Some legacy EDMAC configurations also use a 2928-bit frame, as the
-[CDM-625A manual](https://www.comtechefdata.com/files/mn-cdm-625a_4_10-8-18.pdf)
-describes. The decoder identifies the on-air layout. It does not establish
-the modem model or which framing menu option was selected.
+The 3072-bit layout is an assumption: the same sync word and four short
+slots, then a 2256-bit final slot. No 3072-bit recording was available.
 
-EDMAC-2 acquisition requires four exactly spaced sync words in either
-polarity. Its management fields may vary and are not used as fixed sync.
+A 2928-bit EDMAC frame and an EDMAC-2 frame have the same length. The
+decoder identifies the on-air layout. It does not identify the modem model
+or which framing menu option was selected.
+
+Acquisition of the long frames requires four exactly spaced sync words in
+either polarity. Its management fields may vary and are not used as fixed sync.
 Legacy EDMAC keeps its existing fixed-field acquisition. As with any
 short sync word, modem alignment is a framing hypothesis; successful FEC
 decoding and HDLC FCS checks provide independent evidence.
@@ -38,6 +50,11 @@ wiring and preset were measured; they are not given in the cited manual.
 Three valid HDLC FCS checks or a high proportion of consecutive idle flags
 are required to select an automatic reading. These are candidate
 descramblers. Other Comtech modes may use a different sequence.
+
+The CDM-QX manual (p. 10-1) says that framed modes do not use the V.35
+scrambler. They use a scrambler that starts at a known state at the start
+of each frame. The measured sequence agrees with this. For 3072-bit frames
+the decoder applies the same sequence for 3072 bits; this is not verified.
 
 An arbitrary repeated payload is not automatically labelled HDLC idle.
 Idle requires recovered HDLC flags (`0x7E`) with no packet bits between
@@ -95,14 +112,10 @@ cargo test -p decsat-modem --lib
 cargo check -p decsat-gui -p decsat-cli
 ```
 
-On MSVC Windows, an inherited `CMAKE_GENERATOR=MinGW Makefiles` conflicts
-with the native audio dependencies. Select `Visual Studio 17 2022` in that
-shell and use a fresh Cargo target directory if needed.
-
 Tests cover the independently constructed Comtech frame layout, phase and
 polarity, arbitrary chunk boundaries, variable overhead, truncated/noisy
 input, reacquisition after a bit slip, both additive clocks, and idle
-followed by FCS-valid traffic. Captures are kept outside the source tree.
+followed by FCS-valid traffic, and the 3072-bit frame. Captures are kept outside the source tree.
 
 ## License
 

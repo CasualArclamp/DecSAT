@@ -126,6 +126,8 @@ status.
 - A frame has 2928 bits, of which 2880 are user data.
 - The four 9-bit overhead groups are in the same positions as EDMAC.
 - The last data block has 2112 bits.
+- The decoder also finds the 3072-bit EDMAC frame of Rate 5/16 BPSK Turbo
+  (3024 user bits).
 - The card shows the FEC rate, the modem frames and the user data rate
   separately. The rates include idle data.
 - HDLC flags and packets with a correct FCS have separate counters. An

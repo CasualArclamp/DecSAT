@@ -584,9 +584,9 @@ pub struct PayloadStats {
 /// Frames of data gathered before probing, and the most kept.
 const PROBE_MIN: usize = 4;
 const PROBE_MAX: usize = 32;
-/// Observe twelve long modem frames before choosing among outer readings,
+/// Long modem frames to observe before choosing among outer readings,
 /// regardless of the FEC block size (TPC 2964 or the larger TPC 7/8).
-const EDMAC2_PROBE_BITS: u64 = (12 * crate::edmac::FRAME2) as u64;
+const EDMAC_LONG_PROBE_FRAMES: u64 = 12;
 /// Modem frames the chosen Paradise framing may stay lost before the format
 /// is searched for again (it realigns itself within a few groups when the
 /// rails still line up as they did).
@@ -947,8 +947,9 @@ impl PayloadRx {
                         // resemble the headers of an additive-scrambled
                         // idle link. Let several FEC/EDMAC boundaries pass.
                         .filter(|_| {
-                            ed.stats.mode == crate::edmac::Mode::Edmac
-                                || held_bits >= EDMAC2_PROBE_BITS
+                            !ed.stats.mode.is_long()
+                                || held_bits
+                                    >= EDMAC_LONG_PROBE_FRAMES * ed.stats.mode.frame_bits() as u64
                         }),
                     Format::Edmac,
                 ),
@@ -1163,10 +1164,10 @@ impl PayloadRx {
                 self.stats.edmac = Some(self.edmac.stats.clone());
                 out.user_bits.extend_from_slice(&data);
                 let mode = self.edmac.stats.mode;
-                // EDMAC-2 may have a second, frame-synchronous scrambler.
+                // The long frames may have a second, frame-synchronous scrambler.
                 // Try known readings; do not invent a proprietary sequence.
                 let mut decoded = Vec::new();
-                if mode == crate::edmac::Mode::Edmac2 {
+                if mode.is_long() {
                     for frame in data.chunks_exact(mode.data_bits()) {
                         self.edmac_data.push(frame, mode, &mut decoded);
                     }
@@ -1345,6 +1346,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A 3072-bit frame (Rate 5/16 BPSK Turbo) with the measured inner
+    /// sequence, under an outer additive scrambler: the probe waits for
+    /// twelve of the longer frames and then finds the HDLC inside.
+    #[test]
+    fn edmac_3072_frames_carry_hdlc_through_both_scrambling_layers() {
+        use crate::edmac::{Mode, frame_long};
+        const L: usize = crate::tpc2964::DATA;
+        let mode = Mode::Long3072;
+        let n = mode.data_bits();
+        let flag = [0, 1, 1, 1, 1, 1, 1, 0];
+        let mut data: Vec<u8> = (0..10 * n).map(|i| flag[i % 8]).collect();
+        let packets: Vec<Vec<u8>> = (0..6u8)
+            .map(|k| vec![0xff, 3, 0, 0x21, k, 0x7e, 0xff])
+            .collect();
+        for p in &packets {
+            hdlc_frame(p, &mut data);
+        }
+        while data.len() < 26 * n {
+            data.extend(flag);
+        }
+        data.truncate(26 * n);
+        let seq = crate::edmac::additive_sequence();
+        let mask: Vec<u8> = mode
+            .data_ranges()
+            .into_iter()
+            .flat_map(|r| seq[r].iter().copied())
+            .collect();
+        let mut wire = Vec::new();
+        for f in data.chunks(n) {
+            let sent: Vec<u8> = f.iter().zip(&mask).map(|(a, b)| a ^ b).collect();
+            frame_long(mode, &sent, &[0; 36], &mut wire);
+        }
+        let outer = Descrambler::Additive {
+            last: true,
+            reversed: false,
+            early: false,
+        };
+        let sent = scramble(outer, L, &wire);
+        let mut rx = PayloadRx::new(L);
+        let mut out = PayloadOut::default();
+        let mut got = Vec::new();
+        for bits in sent.chunks(L) {
+            out.clear();
+            rx.push(bits, &mut out);
+            got.extend(out.frames.iter().map(|p| p.0.clone()));
+        }
+        assert_eq!(rx.format(), Some(Format::Edmac), "{:?}", rx.stats);
+        let ed = rx.stats.edmac.as_ref().unwrap();
+        assert_eq!(ed.mode, mode);
+        assert_eq!(ed.user_bits, ed.frames * n as u64);
+        assert!(
+            rx.stats
+                .edmac_descrambler
+                .as_deref()
+                .is_some_and(|d| d.contains("(9,11)/249h")),
+            "{:?}",
+            rx.stats
+        );
+        assert_eq!(got, packets);
+        assert!(
+            rx.stats
+                .found
+                .as_deref()
+                .is_some_and(|f| f.contains("3072 bits") && f.contains(" → HDLC"))
+        );
     }
 
     #[test]

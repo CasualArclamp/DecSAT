@@ -1,3 +1,4 @@
+// made by CasualArclamp
 //! Replay one-byte-per-symbol QPSK captures without a demodulator or SDR.
 //! cargo run -p decsat-modem --example edmac2_symbols -- SYMBOLS OUT_DIR
 //! Outputs bits as 0/1 bytes; fec.bin packs FEC information MSB first.

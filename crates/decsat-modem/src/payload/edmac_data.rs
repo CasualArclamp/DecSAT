@@ -1,5 +1,7 @@
-//! Inner EDMAC-2 payload readings. Framing is independent of whether a
-//! supported descrambler produces flags or packets. Unknown data stay
+// made by CasualArclamp
+//! Inner payload readings of the long EDMAC frames (EDMAC-2, 3072-bit).
+//! Framing is independent of whether a supported descrambler produces
+//! flags or packets. Unknown data stay
 //! unknown. The measured (9,11) frame sequence is also tried, with the
 //! clock running through the overhead positions.
 
@@ -157,7 +159,7 @@ impl UserRx {
 /// offsets. Nothing is fitted to the candidate data: every mask and state
 /// here is fixed before the recording is read.
 pub(super) fn framing_score(mode: Mode, frames: &[u8], inverted: bool) -> u64 {
-    if mode != Mode::Edmac2 {
+    if !mode.is_long() {
         return 0;
     }
     let data: Vec<Vec<u8>> = frames

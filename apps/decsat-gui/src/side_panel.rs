@@ -2413,7 +2413,7 @@ fn payload_rows(ui: &mut Ui, f: Option<&FecStats>) {
                 e.mode.data_bits()
             ));
             ui.end_row();
-            if e.mode == decsat_engine::EdmacMode::Edmac2 {
+            if e.mode.is_long() {
                 ui.label("User descrambler");
                 ui.label(
                     p.edmac_descrambler
