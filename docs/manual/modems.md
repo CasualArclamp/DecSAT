@@ -36,8 +36,10 @@ modems". Thus the VFO finds the other parameters from the signal:
 3. **Decoder**: an iterative Chase–Pyndiah soft decoder.
 4. **Payload**: HDLC (FCS-16/32) or MPEG-TS. The VFO tries each candidate
    descrambler. The candidates are the (2, 3, 9, 12) polynomial
-   (self-synchronising or additive), ITU-T V.35 and ITU-T V.29. The VFO
-   keeps the descrambler that gives frames with a correct check.
+   (self-synchronising or additive), ITU-T V.35 and ITU-T V.29. A phase
+   search also tries each phase of some additive registers. The VFO keeps
+   the descrambler that gives frames with a correct check. To set the
+   descrambler yourself, see [Descramblers](descramblers.md).
 
 **Comtech TPC 7/8** uses the same decoder. The decoder accepts each unique
 word that it finds. There is no document for this format. It was worked out

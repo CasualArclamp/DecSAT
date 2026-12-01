@@ -76,6 +76,9 @@ pub struct DecodeArgs {
     pub bandwidth: Option<f64>,
     pub symbol_rate: Option<f64>,
     pub modulation: Option<String>,
+    /// Coded modems: the data's descrambler (see
+    /// [`decsat_modem::scrambler::Spec`]); `None` to search.
+    pub descrambler: Option<String>,
     pub out: Option<PathBuf>,
     pub fast: bool,
     pub e1_record: Option<u8>,
@@ -399,6 +402,13 @@ pub fn decode(a: DecodeArgs) -> Result<()> {
     s.symbol_rate = a.symbol_rate;
     if let Some(m) = &a.modulation {
         s.psk_modulation = Some(modulation_by_name(m)?);
+    }
+    if let Some(d) = &a.descrambler {
+        // Checked here, so a typing error stops the run instead of quietly
+        // searching.
+        decsat_modem::scrambler::Spec::parse(d)
+            .map_err(|e| anyhow::anyhow!("--descrambler: {e}"))?;
+        s.descrambler = d.clone();
     }
     {
         use decsat_engine::psk::SymbolLabels;

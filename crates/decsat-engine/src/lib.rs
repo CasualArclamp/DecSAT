@@ -43,6 +43,7 @@ pub use decsat_modem::e1::Coding as E1Coding;
 pub use decsat_modem::edmac::Mode as EdmacMode;
 pub use decsat_modem::is19;
 pub use decsat_modem::scid;
+pub use decsat_modem::scrambler;
 pub use decsat_modem::tdm257::{
     ChannelState as TdmChannelState, TdmStats, VoiceView as TdmVoiceView,
 };

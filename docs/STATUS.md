@@ -6529,3 +6529,40 @@ blocks and postamble (§7.3.6.1), and annex A's reference waveforms 1–7.
   (`decsat_ts::rcs2::place`), matched filter (RRC 0.2) and timing, then
   this receiver; that needs the NCR and superframe timing against the
   pool's samples.
+
+## Descramblers after the FEC (issue #103, 2026-12-01)
+
+Issue #103: 8PSK CDM-570L carriers decode TPC 2964, but the data stay
+scrambled. The reporter gives "additive (12,9,3,2), initialize 0x0475,
+period 2223".
+
+- **`decsat-modem::scrambler`**: configurable descramblers. Additive: any
+  taps and preset, Fibonacci or Galois, either output, the preset in either
+  bit order, restart at each frame, each N bits or never, a skip, an
+  inversion. Multiplicative: any taps. V.35 with or without the
+  adverse-state guard (from the Comtech SDR-54A text, not verified).
+- **Phase search**: each wiring of a primitive register gives a shift of
+  one m-sequence, so the phase identifies a sequence that restarts at each
+  frame. `search_phases` tries all phases of (2,3,9,12), (4,7), (5,9),
+  (7,10), (9,11) and their mirrors. It scores flags, runs of six ones and
+  period-8 fill against the median and MAD of all phases. Hits at z ≥ 7 go
+  to the payload framers. About 50 ms for 16 384 bits.
+- **Payload stage**: the fixed list now also has the (2,3,9,12)/475h
+  Galois register (preset in each bit order). The phase hits come after
+  the fixed readings.
+- **User setting**: `--descrambler` on `decode` and `payload`, the
+  **Descrambler** field in the side panel, `VfoSettings::descrambler`.
+  Parts the text does not give are tried every way. The TPC modulation
+  menu now has 8PSK.
+- **Not verified**: no recording of the #103 carriers was available. The
+  earlier 8PSK TPC carriers (12347.55 and 12347.08 MHz) use V.35 and EDMAC,
+  so the RCV-20x additive sequence is not seen on the air yet.
+- **VersaFEC**: the Comtech 8QAM frame in `cdm8qam` (2092 symbols, a
+  6120-bit codeword, 4896 data bits, 2.34 data bits a symbol) agrees with
+  VersaFEC 8QAM 0.780 in the CDM-570A manual: a 6.1k-bit block at
+  2.34 bit/s/Hz (4896 / 6276 = 0.780). So that frame is very probably
+  VersaFEC 8QAM 0.780. Its data are found and descrambled (V.35); the
+  short-block LDPC parity is not known, so errors are not corrected.
+  VersaFEC QPSK (0.533 to 0.803, blocks of 2k to 4.1k bits) is possibly
+  the same frame with QPSK symbols, but no capture exists and Comtech
+  publishes no code or frame. A QPSK decoder is thus not possible yet.

@@ -286,6 +286,14 @@ enum Command {
         /// Modulation for tpc/psk (bpsk, qpsk, 8psk, 16qam…).
         #[arg(long)]
         modulation: Option<String>,
+        /// Coded modems (tpc, fastlink, viterbi): the data's descrambler
+        /// instead of the search. auto, none, v35, v35-guard, mult:TAPS,
+        /// add:TAPS:INIT[:OPTION…] (e.g. add:12,9,3,2:0x475:reset=2223;
+        /// options fib|galois, out=fb|out=last, init=msb|init=lsb,
+        /// reset=frame|never|N, skip=N, inv|noinv; left out: tried every
+        /// way). See docs/manual/descramblers.md.
+        #[arg(long)]
+        descrambler: Option<String>,
         /// Write the decoder's outputs (PCAP, TS, data, E1 audio) here.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -500,6 +508,7 @@ fn main() -> Result<()> {
             bandwidth,
             symbol_rate,
             modulation,
+            descrambler,
             out,
             fast,
             e1_record,
@@ -551,6 +560,7 @@ fn main() -> Result<()> {
                 bandwidth,
                 symbol_rate,
                 modulation,
+                descrambler,
                 out,
                 fast,
                 e1_record,

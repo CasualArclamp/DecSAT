@@ -65,6 +65,11 @@ pub struct PayloadArgs {
     /// --bit-rate: a recording run again with a newer decoder.
     #[arg(long)]
     pub pcap_out: Option<PathBuf>,
+    /// The data's descrambler instead of the search (as `decode
+    /// --descrambler`). A recording holds the data as descrambled when it
+    /// was made, so set this only on data still scrambled.
+    #[arg(long)]
+    pub descrambler: Option<String>,
 }
 
 pub fn run(a: &PayloadArgs) -> Result<()> {
@@ -75,10 +80,16 @@ pub fn run(a: &PayloadArgs) -> Result<()> {
         .flat_map(|&b| (0..8).rev().map(move |k| (b >> k) & 1))
         .collect();
     // A FastLink recording: its rails may be skewed (as the decoder allows).
+    let spec = match &a.descrambler {
+        Some(d) => decsat_modem::scrambler::Spec::parse(d)
+            .map_err(|e| anyhow::anyhow!("--descrambler: {e}"))?,
+        None => None,
+    };
     let mut pay = match a.frame_bits {
         decsat_modem::fastlink::FRAME_DATA => PayloadRx::new(a.frame_bits).with_rail_skews(),
         n => PayloadRx::new(n),
-    };
+    }
+    .with_descrambler(spec.as_ref());
     let mut out = PayloadOut::default();
     let mut user_bits = match &a.user_bits_out {
         Some(path) => Some(std::io::BufWriter::new(

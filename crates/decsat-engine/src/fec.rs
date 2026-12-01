@@ -1451,6 +1451,10 @@ pub struct FecOutput {
     /// bytes (u16, little-endian), the PLS MODCOD (u8), then the BBFRAME,
     /// BBHEADER first.
     pub bbframes: Option<PathBuf>,
+    /// Coded modems (TPC, FastLink, Viterbi): the data's descrambler as
+    /// text ([`decsat_modem::scrambler::Spec`]); empty or `auto` to search,
+    /// text that does not parse searches too.
+    pub descrambler: String,
 }
 
 /// Work handed to a VFO's threads (its blocks, its FEC frames or CID
@@ -3047,6 +3051,8 @@ fn run(
     // Which TPC frames decoded (empty for the other chains: all count).
     let mut tpc_ok: Vec<bool> = Vec::new();
     let mut payload: Option<decsat_modem::payload::PayloadRx> = None;
+    // The descrambler text the payload stage was made with.
+    let mut payload_spec = String::new();
     let mut payload_out = decsat_modem::payload::PayloadOut::default();
     let mut raw = RawFile::default();
     let mut user_raw = RawFile::default();
@@ -3229,14 +3235,27 @@ fn run(
                 };
                 // The TPC receiver knows its frame size once it has found a
                 // UW: a payload stage made for another starts again.
-                if payload.as_ref().is_some_and(|p| p.frame_len() != block) {
+                // A descrambler set (or cleared) by the user starts it again
+                // too.
+                let want = output.lock().unwrap().descrambler.trim().to_string();
+                if payload.as_ref().is_some_and(|p| p.frame_len() != block) || want != payload_spec
+                {
                     payload = None;
+                    payload_spec = want;
                 }
+                // `.ok().flatten()`: text that does not parse, like `auto`,
+                // leaves the search on.
+                let spec = decsat_modem::scrambler::Spec::parse(&payload_spec)
+                    .ok()
+                    .flatten();
                 // FastLink's data pairs are QPSK symbols, and one Q-Flex
                 // sends its Q rail late: look for that too.
-                let pay = payload.get_or_insert_with(|| match tag {
-                    "fastlink" => PayloadRx::new(block).with_rail_skews(),
-                    _ => PayloadRx::new(block),
+                let pay = payload.get_or_insert_with(|| {
+                    match tag {
+                        "fastlink" => PayloadRx::new(block).with_rail_skews(),
+                        _ => PayloadRx::new(block),
+                    }
+                    .with_descrambler(spec.as_ref())
                 });
                 // (G.704-shaped frames slower than an E1 are IBS's.)
                 pay.set_data_rate(data_bps);

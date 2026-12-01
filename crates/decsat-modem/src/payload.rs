@@ -16,12 +16,16 @@
 //!
 //! The scramblers tried are the RCV-20x's polynomial 1 + x² + x³ + x⁹ + x¹²
 //! (as a self-synchronising descrambler, either way round, and additive per
-//! frame), and the self-synchronising ones of ITU-T V.35 (taps 3, 20,
-//! without its 32-bit run counter) and V.29/V.27 (taps 18, 23) — each with
-//! and without differential decoding first (IESS-308/309 modems
-//! differentially encode ahead of the convolutional encoder to resolve its
-//! phase ambiguity; differential decoding and a self-synchronising
-//! descrambler commute, so the order does not matter).
+//! frame, Fibonacci or Galois), and the self-synchronising ones of ITU-T
+//! V.35 (taps 3, 20, without its 32-bit run counter) and V.29/V.27 (taps
+//! 18, 23) — each with and without differential decoding first (IESS-308/309
+//! modems differentially encode ahead of the convolutional encoder to
+//! resolve its phase ambiguity; differential decoding and a
+//! self-synchronising descrambler commute, so the order does not matter).
+//! Beside these fixed ones, [`crate::scrambler::search_phases`] tries every
+//! phase of a few additive registers restarted each frame (any preset, any
+//! wiring) and hands on the phases that stand out; and a descrambler the
+//! user sets ([`PayloadRx::with_descrambler`]) replaces the whole search.
 //!
 //! **Rail skew** (opt-in, [`PayloadRx::with_rail_skews`]): one Q-Flex
 //! FastLink site (ASA192 MSO-BN, 2026-10-11) sends its data with the odd
@@ -41,8 +45,9 @@ use crate::edmac::{EdmacRx, EdmacStats};
 use crate::ethblock::{EthBlockRx, EthBlockStats};
 use crate::ibs::IbsRx;
 use crate::paradise::EscRx;
+use crate::scrambler::{Additive, Lfsr, PhaseHit, Reset, Spec, Stage, Wiring, search_phases};
 use crate::slotpkt::SlotRx;
-use crate::tpc2964::{PERIOD, additive_sequence_from};
+use crate::tpc2964::{PERIOD, PRESET, additive_sequence_from};
 
 mod edmac_data;
 
@@ -62,6 +67,20 @@ pub enum Descrambler {
         reversed: bool,
         early: bool,
     },
+    /// The same polynomial as a Galois register (x¹² + x⁹ + x³ + x² + 1),
+    /// preset 475h (`reversed`: LSB first), restarted every frame.
+    Galois {
+        reversed: bool,
+    },
+    /// A phase of a register in [`crate::scrambler::SEARCH`] that the phase
+    /// search found, restarted every frame.
+    Phase {
+        poly: u8,
+        offset: u16,
+        invert: bool,
+    },
+    /// The user's descrambler: index into [`PayloadRx`]'s stages.
+    User(u8),
 }
 
 const SELF_SYNC: [&[usize]; 4] = [&[2, 3, 9, 12], &[3, 9, 10, 12], &[3, 20], &[18, 23]];
@@ -81,7 +100,42 @@ impl Descrambler {
                 }
             }
         }
+        v.extend([false, true].map(|reversed| Descrambler::Galois { reversed }));
         v
+    }
+
+    /// The descrambler from [`crate::scrambler`] that this one is, if any
+    /// (`user`: the user's stages).
+    fn stage(&self, user: &[Stage]) -> Option<Stage> {
+        match *self {
+            Descrambler::Galois { reversed } => {
+                let l = Lfsr::new(
+                    &crate::tpc2964::TAPS,
+                    Wiring::Galois,
+                    true,
+                    PRESET as u64,
+                    reversed,
+                )
+                .expect("valid taps");
+                Some(Stage::Additive(Additive::new(l, Reset::Frame, 0, false)))
+            }
+            Descrambler::Phase {
+                poly,
+                offset,
+                invert,
+            } => Some(Stage::Additive(
+                PhaseHit {
+                    poly: poly as usize,
+                    offset: offset as usize,
+                    diff: false,
+                    invert,
+                    z: 0.0,
+                }
+                .stage(),
+            )),
+            Descrambler::User(i) => user.get(i as usize).cloned(),
+            _ => None,
+        }
     }
 
     pub fn describe(&self) -> String {
@@ -104,9 +158,34 @@ impl Descrambler {
                 if *reversed { "reversed" } else { "as written" },
                 if *early { ", one bit early" } else { "" }
             ),
+            Descrambler::Phase { .. } => format!(
+                "{} (phase found by search)",
+                self.stage(&[]).expect("a stage").describe()
+            ),
+            Descrambler::User(i) => format!("the descrambler set, reading {i}"),
+            Descrambler::Galois { .. } => self.stage(&[]).expect("a stage").describe(),
+        }
+    }
+
+    /// As [`Descrambler::describe`], naming the user's stages.
+    fn describe_with(&self, user: &[Stage]) -> String {
+        match self {
+            Descrambler::User(_) => match self.stage(user) {
+                Some(s) => format!("{} (set by the user)", s.describe()),
+                None => self.describe(),
+            },
+            _ => self.describe(),
         }
     }
 }
+
+/// Phase-search hits handed to the probe, at most.
+const PHASE_HITS: usize = 4;
+/// Probes between phase searches once [`PROBE_MAX`] frames are held (the
+/// search costs a few framers' worth); before, every probe searches.
+const PHASE_EVERY: usize = 16;
+/// Decoded frames the phase search looks at, at most.
+const PHASE_FRAMES: usize = 8;
 
 /// Rail skews tried, in bit pairs: the odd bits sent this many pairs after
 /// the even ones (before, if negative). Seen live: +2.
@@ -124,6 +203,9 @@ struct Running {
     history: u32,
     /// Additive: the per-frame sequence.
     seq: Vec<u8>,
+    /// A descrambler from [`crate::scrambler`] (Galois, a phase found, the
+    /// user's).
+    stage: Option<Stage>,
     /// Rail skew to undo (see [`RAIL_SKEWS`]); 0 for none.
     skew: i8,
     /// The early rail's bits, held back `|skew|` pairs (oldest first).
@@ -133,7 +215,7 @@ struct Running {
 }
 
 impl Running {
-    fn new(kind: Descrambler, diff: bool, skew: i8, frame_len: usize) -> Self {
+    fn new(kind: Descrambler, diff: bool, skew: i8, frame_len: usize, user: &[Stage]) -> Self {
         let seq = match kind {
             Descrambler::Additive {
                 last,
@@ -153,6 +235,7 @@ impl Running {
             last: 0,
             history: 0,
             seq,
+            stage: kind.stage(user),
             skew,
             // `VecDeque::from(vec)` makes a ring buffer from a Vec: here
             // |skew| zeros stand in until the early rail's first bits are
@@ -199,6 +282,12 @@ impl Running {
             Descrambler::Additive { .. } => {
                 for (b, s) in bits.iter_mut().zip(&self.seq) {
                     *b ^= s;
+                }
+            }
+            Descrambler::Galois { .. } | Descrambler::Phase { .. } | Descrambler::User(_) => {
+                if let Some(st) = self.stage.as_mut() {
+                    st.start_frame();
+                    st.descramble(bits);
                 }
             }
         }
@@ -682,6 +771,14 @@ pub struct PayloadRx {
     lost_frames: usize,
     /// Bits not yet packed into `raw` bytes.
     raw_bits: Vec<u8>,
+    /// The user's descrambler, every way it leaves open; empty to search.
+    user: Vec<Stage>,
+    /// The user's descrambler when it leaves nothing open: the data go
+    /// out descrambled by it while the format is not known yet.
+    user_raw: Option<Stage>,
+    /// The phase search's latest hits, and probes until it runs again.
+    phase_hits: Vec<PhaseHit>,
+    phase_age: usize,
     pub stats: PayloadStats,
 }
 
@@ -720,8 +817,21 @@ impl PayloadRx {
             packets: EthBlockRx::new(),
             hdlc_inverted: Hdlc::default(),
             raw_bits: Vec::new(),
+            user: Vec::new(),
+            user_raw: None,
+            phase_hits: Vec::new(),
+            phase_age: 0,
             stats: PayloadStats::default(),
         }
+    }
+
+    /// Use this descrambler (see [`crate::scrambler::Spec`]) instead of
+    /// searching for one; what it leaves open (a register's wiring, say)
+    /// is still searched. `None` searches as usual. Builder style.
+    pub fn with_descrambler(mut self, spec: Option<&Spec>) -> Self {
+        self.user = spec.map_or_else(Vec::new, Spec::stages);
+        self.user_raw = (self.user.len() == 1).then(|| self.user[0].clone());
+        self
     }
 
     /// Also look for the data with its odd and even bits skewed (see the
@@ -766,8 +876,17 @@ impl PayloadRx {
             self.held.remove(0);
             self.held_failed.remove(0);
         }
-        // Unknown so far: pass the data on as it is.
-        self.pack(frame, out);
+        // Unknown so far: pass the data on as it is, or as the user's
+        // descrambler makes it.
+        match self.user_raw.as_mut() {
+            Some(st) => {
+                let mut f = frame.to_vec();
+                st.start_frame();
+                st.descramble(&mut f);
+                self.pack(&f, out);
+            }
+            None => self.pack(frame, out),
+        }
         if self.held.len() < PROBE_MIN || !self.held.len().is_multiple_of(PROBE_MIN) {
             return;
         }
@@ -798,12 +917,56 @@ impl PayloadRx {
         // Plain first: with differential decoding it must do strictly
         // better to win; skewed rails (unscrambled only) last of all.
         let skews: &[i8] = if self.rail_skews { &RAIL_SKEWS } else { &[] };
-        let readings = [false, true]
+        // Every phase of the searched additive registers, now and then: the
+        // phases that stand out are read after the fixed descramblers (so a
+        // fixed one that frames as well keeps its place).
+        if self.user.is_empty() {
+            if self.phase_age == 0 {
+                let frames: Vec<&[u8]> = self
+                    .held
+                    .iter()
+                    .zip(&self.held_failed)
+                    .filter(|&(_, &bad)| !bad)
+                    .map(|(f, _)| &f[..])
+                    .rev()
+                    .take(PHASE_FRAMES)
+                    .collect();
+                self.phase_hits = search_phases(&frames, PHASE_HITS);
+                self.phase_age = if self.held.len() < PROBE_MAX {
+                    1
+                } else {
+                    PHASE_EVERY
+                };
+            }
+            self.phase_age -= 1;
+        }
+        let kinds: Vec<Descrambler> = if self.user.is_empty() {
+            Descrambler::all()
+        } else {
+            (0..self.user.len())
+                .map(|i| Descrambler::User(i as u8))
+                .collect()
+        };
+        let found: Vec<(Descrambler, bool, i8)> = self
+            .phase_hits
+            .iter()
+            .map(|h| {
+                let kind = Descrambler::Phase {
+                    poly: h.poly as u8,
+                    offset: h.offset as u16,
+                    invert: h.invert,
+                };
+                (kind, h.diff, 0)
+            })
+            .collect();
+        let readings: Vec<(Descrambler, bool, i8)> = [false, true]
             .into_iter()
-            .flat_map(|diff| Descrambler::all().into_iter().map(move |k| (k, diff, 0)))
-            .chain(skews.iter().map(|&s| (Descrambler::None, false, s)));
+            .flat_map(|diff| kinds.iter().map(move |&k| (k, diff, 0)))
+            .chain(found)
+            .chain(skews.iter().map(|&s| (Descrambler::None, false, s)))
+            .collect();
         for (kind, diff, skew) in readings {
-            let mut d = Running::new(kind, diff, skew, self.frame_len);
+            let mut d = Running::new(kind, diff, skew, self.frame_len, &self.user);
             let (mut hdlc, mut ts, mut e1, mut di, mut ib) = (
                 Hdlc::default(),
                 TsAlign::default(),
@@ -1040,7 +1203,7 @@ impl PayloadRx {
             let how = format!(
                 ", {}{}{}",
                 if diff { "differential decoding, " } else { "" },
-                kind.describe(),
+                kind.describe_with(&self.user),
                 match skew {
                     0 => String::new(),
                     s => format!(
@@ -1053,7 +1216,10 @@ impl PayloadRx {
             );
             self.stats.found = Some(format!("{what}{how}"));
             self.e1_how = how;
-            self.chosen = Some((Running::new(kind, diff, skew, self.frame_len), fmt));
+            self.chosen = Some((
+                Running::new(kind, diff, skew, self.frame_len, &self.user),
+                fmt,
+            ));
             // Replay what was held so no frame or packet is lost; only the
             // newest frame's data go to `raw` again (the rest went out
             // already), descrambled this time.
@@ -1519,7 +1685,23 @@ mod tests {
                     .flat_map(|c| c.iter().zip(&seq).map(|(b, s)| b ^ s).collect::<Vec<_>>())
                     .collect()
             }
+            Descrambler::Galois { .. } | Descrambler::Phase { .. } | Descrambler::User(_) => {
+                let mut st = kind.stage(&[]).expect("not a user stage");
+                stage_scramble(&mut st, frame_len, bits)
+            }
         }
+    }
+
+    /// A scrambler module stage over frames of `frame_len`.
+    fn stage_scramble(st: &mut Stage, frame_len: usize, bits: &[u8]) -> Vec<u8> {
+        bits.chunks(frame_len)
+            .flat_map(|c| {
+                let mut c = c.to_vec();
+                st.start_frame();
+                st.scramble(&mut c);
+                c
+            })
+            .collect()
     }
 
     fn hdlc_stream(n: usize, seed: u64) -> (Vec<Vec<u8>>, Vec<u8>) {
@@ -2157,5 +2339,111 @@ mod tests {
         assert_eq!(got[..], sent[..got.len()]);
         // All but the blocks in the last, partial modem frame.
         assert!(got.len() + 5 >= sent.len(), "{}", got.len());
+    }
+
+    /// Runs `sent` through a payload stage in frames of `L`; the HDLC
+    /// frames that came out.
+    fn hdlc_through(rx: &mut PayloadRx, sent: &[u8], l: usize) -> Vec<Vec<u8>> {
+        let mut out = PayloadOut::default();
+        let mut got = Vec::new();
+        for f in sent.chunks_exact(l) {
+            rx.push(f, &mut out);
+            got.extend(out.frames.drain(..).map(|f| f.0));
+        }
+        got
+    }
+
+    /// Checks `got` is a run of `frames` with at most a few lost.
+    fn check_run(got: &[Vec<u8>], frames: &[Vec<u8>], what: &str) {
+        assert!(!got.is_empty(), "{what}");
+        let first = frames.iter().position(|f| *f == got[0]).unwrap();
+        assert!(
+            first <= 2,
+            "{what}: first {first}, {} of {}",
+            got.len(),
+            frames.len()
+        );
+        assert!(got.len() + 4 >= frames.len(), "{what}: {}", got.len());
+        assert_eq!(got[..], frames[first..first + got.len()], "{what}");
+    }
+
+    #[test]
+    fn phase_search_finds_an_additive_scrambler_no_fixed_reading_has() {
+        // Issue #103's (12,9,3,2)/475h, run from the UW's start (20 bits
+        // skipped) and inverted: no fixed reading has it, the phase
+        // search does. And IEEE 802.11's x⁷ + x⁴ + 1 from preset 5Dh.
+        const L: usize = 2223;
+        let specs = [
+            "add:12,9,3,2:0x475:fib:out=fb:init=msb:skip=20:inv",
+            "add:7,4:0x5d:fib:out=last:init=lsb:noinv",
+        ];
+        for text in specs {
+            let spec = Spec::parse(text).unwrap().unwrap();
+            let mut st = spec.stages().remove(0);
+            let (frames, bits) = hdlc_stream(150, 12);
+            let sent = stage_scramble(&mut st, L, &bits);
+            let mut rx = PayloadRx::new(L);
+            let got = hdlc_through(&mut rx, &sent, L);
+            assert_eq!(rx.format(), Some(Format::Hdlc), "{text}: {:?}", rx.stats);
+            let found = rx.stats.found.clone().unwrap();
+            assert!(found.contains("phase found by search"), "{text}: {found}");
+            check_run(
+                &got,
+                &frames,
+                &format!("{text}: {found}, probed {}", rx.stats.probed),
+            );
+        }
+    }
+
+    #[test]
+    fn the_reported_variant_set_by_the_user() {
+        // "Additive (12,9,3,2), initialize 0x0475, period 2223", wiring not
+        // known: the user sets that much, the rest is found. Here a Galois
+        // register with its preset LSB first.
+        const L: usize = 2223;
+        let spec = Spec::parse("add:12,9,3,2:0x0475:reset=2223")
+            .unwrap()
+            .unwrap();
+        let sender = Spec::parse("add:12,9,3,2:0x0475:reset=2223:galois:init=lsb:noinv")
+            .unwrap()
+            .unwrap();
+        let mut st = sender.stages().remove(0);
+        let (frames, bits) = hdlc_stream(150, 13);
+        let sent = stage_scramble(&mut st, L, &bits);
+        let mut rx = PayloadRx::new(L).with_descrambler(Some(&spec));
+        let got = hdlc_through(&mut rx, &sent, L);
+        assert_eq!(rx.format(), Some(Format::Hdlc), "{:?}", rx.stats);
+        let found = rx.stats.found.clone().unwrap();
+        assert!(found.contains("set by the user"), "{found}");
+        assert!(found.contains("Galois"), "{found}");
+        assert!(found.contains("LSB first"), "{found}");
+        assert!(!found.contains("inverted"), "{found}");
+        check_run(&got, &frames, "user");
+    }
+
+    #[test]
+    fn a_fully_set_descrambler_descrambles_unknown_data() {
+        // No framing to find: the data still come out descrambled.
+        const L: usize = 2223;
+        let text = "add:12,9,3,2:0x475:fib:out=fb:init=msb:noinv";
+        let spec = Spec::parse(text).unwrap().unwrap();
+        let mut st = spec.stages().remove(0);
+        let mut next = rng(31);
+        let data: Vec<u8> = (0..6 * L).map(|_| (next() & 1) as u8).collect();
+        let sent = stage_scramble(&mut st, L, &data);
+        let mut rx = PayloadRx::new(L).with_descrambler(Some(&spec));
+        let mut out = PayloadOut::default();
+        let mut raw = Vec::new();
+        for f in sent.as_chunks::<L>().0 {
+            rx.push(f, &mut out);
+            raw.append(&mut out.raw);
+        }
+        assert_eq!(rx.format(), None);
+        let want: Vec<u8> = data
+            .chunks(8)
+            .take(raw.len())
+            .map(|c| byte_at(c, 0))
+            .collect();
+        assert_eq!(raw, want);
     }
 }
