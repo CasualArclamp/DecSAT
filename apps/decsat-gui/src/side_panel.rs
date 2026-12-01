@@ -786,6 +786,7 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
                 ui.label("Modulation");
                 let txt = match s.psk_modulation {
                     Some(Modulation::Bpsk) => "BPSK",
+                    Some(Modulation::Psk8) => "8PSK",
                     Some(_) => "QPSK",
                     None => "auto (from Identify)",
                 };
@@ -795,7 +796,20 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
                         ui.selectable_value(&mut s.psk_modulation, None, "auto (from Identify)");
                         ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Bpsk), "BPSK");
                         ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Qpsk), "QPSK");
+                        ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Psk8), "8PSK");
                     });
+                ui.end_row();
+            }
+
+            if matches!(
+                s.decoder.chain(),
+                DecoderKind::Tpc2964
+                    | DecoderKind::CdmAuto
+                    | DecoderKind::FastLink
+                    | DecoderKind::Viterbi
+            ) {
+                ui.label("Descrambler");
+                descrambler_field(ui, &mut s.descrambler);
                 ui.end_row();
             }
 
@@ -4034,6 +4048,23 @@ fn playback_state(s: &decsat_audio::Status) -> String {
         parts.push(format!("{} bad frames", s.decode_errors));
     }
     parts.join(" · ")
+}
+
+/// The data's descrambler as text: empty searches; red while it does not
+/// parse (and so searches too).
+fn descrambler_field(ui: &mut Ui, text: &mut String) {
+    let ok = decsat_engine::scrambler::Spec::parse(text).is_ok();
+    let mut edit = egui::TextEdit::singleline(text)
+        .desired_width(150.0)
+        .hint_text("auto");
+    if !ok {
+        edit = edit.text_color(Color32::from_rgb(230, 110, 110));
+    }
+    ui.add(edit).on_hover_text(format!(
+        "Empty or auto: the descrambler is searched for.
+{}",
+        decsat_engine::scrambler::SPEC_HELP
+    ));
 }
 
 /// A "host:port" text box, red while it does not parse.

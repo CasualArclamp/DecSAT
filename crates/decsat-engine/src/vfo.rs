@@ -657,6 +657,10 @@ pub struct VfoSettings {
     /// DVB-S2: append every good BBFRAME to this file, for working out
     /// what an unknown stream carries (see [`crate::fec::FecOutput`]).
     pub bbframes: Option<PathBuf>,
+    /// Coded modems: the data's descrambler, as text
+    /// ([`decsat_modem::scrambler::Spec`]); empty to search for it.
+    #[serde(default)]
+    pub descrambler: String,
 }
 
 impl VfoSettings {
@@ -714,6 +718,7 @@ impl VfoSettings {
             beacon_tune: crate::beacon::Tune::default(),
             record_dir: std::env::temp_dir(),
             bbframes: None,
+            descrambler: String::new(),
         }
     }
 }
@@ -3588,6 +3593,7 @@ fn fec_output(s: &VfoSettings, ddc: &Ddc, plans: &Option<crate::plan_feed::PlanL
         programme_record: s.programme_record,
         voice_auto: s.voice_auto && s.decoder.plays_voice(),
         bbframes: s.bbframes.clone(),
+        descrambler: s.descrambler.clone(),
     }
 }
 

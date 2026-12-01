@@ -101,6 +101,7 @@ the decoder in the side bar.
 | [The window, Identify and Survey](docs/manual/using.md) | Mouse controls, the side bar, remote radios, Survey, the frequency plan, snapshots, the session log |
 | [DVB](docs/manual/dvb.md) | DVB-S2 and DVB-S2X to IP or MPEG-TS, DVB-RCS, the TV player, BISS, multicast audio, DVB-S, DVB-CID |
 | [Modems, voice and radar](docs/manual/modems.md) | TPC 2964, Comtech, voice on E1, the radar scope, NovelSat NS4, PSK to symbols, Barker-11 |
+| [Descramblers](docs/manual/descramblers.md) | The descrambler search after the FEC, and how to set a descrambler |
 | [TDMA](docs/manual/tdma.md) | TDMA bursts, the Intelsat 19 DAMA outbound |
 | [Beacons](docs/manual/beacons.md) | Satellite beacons and telemetry, the Ku-band beacon list, the QO-100 PSK beacon |
 | [Inmarsat](docs/manual/inmarsat.md) | GMR-2+ and Classic Aero |
