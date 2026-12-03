@@ -30,7 +30,17 @@ pub struct BandEstimate {
     /// So `∫P df / P0` recovers the symbol rate without knowing α — much better
     /// than scaling an occupied bandwidth by a guessed `(1 + α)`.
     pub symbol_rate_hz: f64,
+    /// The occupied band is not one carrier: its middle is a gap (noise
+    /// between two or more carriers). The equivalent noise bandwidth then
+    /// has no meaning, and `symbol_rate_hz` holds the occupied bandwidth
+    /// instead, the most that one carrier in this band can have.
+    pub gap: bool,
 }
+
+/// An equivalent noise bandwidth this many times the occupied bandwidth is
+/// not one carrier's. A flat-topped carrier reads 1.0 (1.01 with the 99 %
+/// occupied band), a roll-off skirt only lowers it.
+const GAP_ENBW: f64 = 1.5;
 
 /// Bins either side a bin is judged against when looking for lines.
 const LINE_HALF: usize = 6;
@@ -143,6 +153,7 @@ pub fn estimate_band(spectrum_db: &[f32], sample_rate: f64, fraction: f64) -> Op
             peak_db,
             snr_db: peak_db - floor_db,
             symbol_rate_hz: 0.0,
+            gap: false,
         });
     }
 
@@ -181,17 +192,31 @@ pub fn estimate_band(spectrum_db: &[f32], sample_rate: f64, fraction: f64) -> Op
         .copied()
         .filter(|&p| p >= 0.5 * max_excess)
         .collect();
+    let bandwidth_hz = best as f64 * bin_hz;
+    let mut gap = false;
     let symbol_rate_hz = if plateau.is_empty() {
         0.0
     } else {
         plateau.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p0 = plateau[plateau.len() / 2].min(core_level(&excess, best_lo, best));
-        if p0 > 0.0 { total * bin_hz / p0 } else { 0.0 }
+        // With two or more carriers in the spectrum the core of the occupied
+        // band is the noise between them: `p0` is then a tiny excess over the
+        // floor (or zero) and the quotient has no upper limit. It came out at
+        // 673 GHz on an 8 MS/s capture of a transponder, and the search for
+        // the symbol-rate line then asked for 100 GB.
+        let enbw = if p0 > 0.0 {
+            total * bin_hz / p0
+        } else {
+            f64::INFINITY
+        };
+        gap = enbw > GAP_ENBW * bandwidth_hz;
+        if gap { bandwidth_hz } else { enbw }
     };
 
     Some(BandEstimate {
         center_hz,
-        bandwidth_hz: best as f64 * bin_hz,
+        bandwidth_hz,
+        gap,
         floor_db,
         peak_db,
         snr_db: peak_db - floor_db,
@@ -214,6 +239,26 @@ mod tests {
         let mut cw = vec![-40.0f32; 4096];
         cw[1000..1004].fill(0.0);
         assert_eq!(flatten_lines(&cw, -40.0), cw);
+    }
+
+    #[test]
+    fn two_carriers_with_noise_between_are_a_gap_not_a_huge_symbol_rate() {
+        // Two 200-bin carriers 1200 bins apart; the noise between them
+        // stands a hair above the median floor, as real noise does. The
+        // symbol rate came out near 1e7 times the sample rate.
+        let mut s = synth(4096, 1448, 200, -10.0, -40.0);
+        s[2548..2748].fill(-10.0);
+        s[1548..2548].fill(-39.99);
+        let e = estimate_band(&s, 4096.0, 0.99).unwrap();
+        assert!(e.gap, "{e:?}");
+        assert!(e.symbol_rate_hz <= e.bandwidth_hz, "{e:?}");
+        // Exactly on the floor between them: the same answer.
+        s[1548..2548].fill(-40.0);
+        let e = estimate_band(&s, 4096.0, 0.99).unwrap();
+        assert!(e.gap && e.symbol_rate_hz <= e.bandwidth_hz, "{e:?}");
+        // One carrier is not a gap.
+        let e = estimate_band(&synth(4096, 2048, 400, -10.0, -40.0), 4096.0, 0.99).unwrap();
+        assert!(!e.gap, "{e:?}");
     }
 
     /// Build a dB spectrum with a flat band of `width` bins centred on `center`.
