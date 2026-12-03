@@ -57,17 +57,17 @@ pub struct NumberFormat {
 impl NumberFormat {
     fn from_wire(v: i32) -> NumberFormat {
         let (decimals, db) = match v {
-            2 => (0, true),   // FMT_STR_INT_DB
-            4 => (0, false),  // FMT_STR_FLOAT_NO_DECIMAL
-            5 => (1, false),  // FMT_STR_FLOAT_ONE_DECIMAL
-            6 => (2, false),  // FMT_STR_FLOAT_TWO_DECIMAL
-            7 => (3, false),  // FMT_STR_FLOAT_THREE_DECIMAL
-            8 => (0, true),   // FMT_STR_FLOAT_DB_NO_DECIMAL
-            9 => (1, true),   // FMT_STR_FLOAT_DB_ONE_DECIMAL
-            10 => (2, true),  // FMT_STR_FLOAT_DB_TWO_DECIMAL
-            11 => (3, true),  // FMT_STR_FLOAT_DB_THREE_DECIMAL
-            3 => (3, false),  // FMT_STR_FLOAT_DEFAULT ("%f")
-            _ => (0, false),  // FMT_STR_NONE, FMT_STR_INT_DEFAULT
+            2 => (0, true),  // FMT_STR_INT_DB
+            4 => (0, false), // FMT_STR_FLOAT_NO_DECIMAL
+            5 => (1, false), // FMT_STR_FLOAT_ONE_DECIMAL
+            6 => (2, false), // FMT_STR_FLOAT_TWO_DECIMAL
+            7 => (3, false), // FMT_STR_FLOAT_THREE_DECIMAL
+            8 => (0, true),  // FMT_STR_FLOAT_DB_NO_DECIMAL
+            9 => (1, true),  // FMT_STR_FLOAT_DB_ONE_DECIMAL
+            10 => (2, true), // FMT_STR_FLOAT_DB_TWO_DECIMAL
+            11 => (3, true), // FMT_STR_FLOAT_DB_THREE_DECIMAL
+            3 => (3, false), // FMT_STR_FLOAT_DEFAULT ("%f")
+            _ => (0, false), // FMT_STR_NONE, FMT_STR_INT_DEFAULT
         };
         NumberFormat { decimals, db }
     }
@@ -239,7 +239,10 @@ fn elements(mut data: &[u8]) -> Result<Vec<Elem>> {
             }
             ELEM_INT => {
                 let (b, rest) = rest.split_at_checked(4).ok_or_else(short)?;
-                (Elem::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]])), rest)
+                (
+                    Elem::Int(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    rest,
+                )
             }
             ELEM_FLOAT => {
                 let (b, rest) = rest.split_at_checked(4).ok_or_else(short)?;
@@ -510,10 +513,7 @@ pub fn value_for(menu: &[Widget], id: &str, text: &str) -> Result<Value> {
                 };
             }
             Widget::SliderInt { id: i, .. } | Widget::InputInt { id: i, .. } if i == id => {
-                return text
-                    .parse()
-                    .map(Value::Int)
-                    .map_err(|_| bad("an integer"));
+                return text.parse().map(Value::Int).map_err(|_| bad("an integer"));
             }
             Widget::SliderFloat { id: i, .. } if i == id => {
                 return text.parse().map(Value::Float).map_err(|_| bad("a number"));
@@ -603,7 +603,11 @@ mod tests {
     fn a_menu_reads_back_as_widgets() {
         let mut l = List::default();
         l.step(0x00); // fill width
-        l.step(0x80).string("##src").int(1).string("File\0RTL-SDR\0").int(-1);
+        l.step(0x80)
+            .string("##src")
+            .int(1)
+            .string("File\0RTL-SDR\0")
+            .int(-1);
         l.step(0x87).string("Gain");
         l.step(0x89)
             .string("##gain")
@@ -613,7 +617,11 @@ mod tests {
             .float(0.1)
             .int(9);
         l.step(0x8b).string("Bias T##bt").boolean(true);
-        l.step(0x8d).string("##host").string("localhost").int(1024).int(0);
+        l.step(0x8d)
+            .string("##host")
+            .string("localhost")
+            .int(1024)
+            .int(0);
         l.step(0x8f)
             .float(1.0)
             .float(0.0)
@@ -647,7 +655,10 @@ mod tests {
         assert_eq!(shown("Bias T##bt"), "Bias T");
         assert_eq!(shown("##gain"), "");
         let text = describe(&menu).join("\n");
-        assert!(text.contains("\"##src\" = 1  [0=File, 1=RTL-SDR]"), "{text}");
+        assert!(
+            text.contains("\"##src\" = 1  [0=File, 1=RTL-SDR]"),
+            "{text}"
+        );
         assert!(text.contains("(Gain)"), "{text}");
     }
 

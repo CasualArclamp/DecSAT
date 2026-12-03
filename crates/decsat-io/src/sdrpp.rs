@@ -97,11 +97,7 @@ pub enum SdrppSample {
 }
 
 impl SdrppSample {
-    pub const ALL: [SdrppSample; 3] = [
-        SdrppSample::Int8,
-        SdrppSample::Int16,
-        SdrppSample::Float32,
-    ];
+    pub const ALL: [SdrppSample; 3] = [SdrppSample::Int8, SdrppSample::Int16, SdrppSample::Float32];
 
     fn wire(self) -> u8 {
         match self {

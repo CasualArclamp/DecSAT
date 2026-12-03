@@ -11,9 +11,9 @@
 pub mod decimate;
 pub mod file;
 pub mod net;
-pub mod sdrpp;
 #[cfg(feature = "pluto")]
 pub mod pluto;
+pub mod sdrpp;
 #[cfg(all(windows, feature = "uhd"))]
 pub mod uhd;
 pub mod wav;

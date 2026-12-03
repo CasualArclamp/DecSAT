@@ -260,9 +260,11 @@ fn wait_for(seen: &Mutex<Seen>, ok: impl Fn(&Seen) -> bool) {
 /// The samples must be a stretch of the ramp, to within `tolerance`.
 fn assert_ramp(got: &[Iq], tolerance: f32) {
     let start = (0..200)
-        .find(|&n| (ramp(n).0 - got[0].re).abs() <= tolerance && {
-            // the ramp is ambiguous within the tolerance: check the next too
-            (ramp(n + 1).0 - got[1].re).abs() <= tolerance
+        .find(|&n| {
+            (ramp(n).0 - got[0].re).abs() <= tolerance && {
+                // the ramp is ambiguous within the tolerance: check the next too
+                (ramp(n + 1).0 - got[1].re).abs() <= tolerance
+            }
         })
         .expect("the first samples are on the ramp");
     for (k, s) in got.iter().enumerate() {
@@ -338,7 +340,8 @@ fn an_action_changes_the_menu_and_the_rate() {
     c.action_wait("##gain", &Value::Float(12.3)).unwrap();
     let (_, menu) = c.menu();
     assert!(
-        menu.iter().any(|w| matches!(w, Widget::SliderFloat { id, value, .. }
+        menu.iter()
+            .any(|w| matches!(w, Widget::SliderFloat { id, value, .. }
             if id == "##gain" && *value == 12.5)),
         "the menu shows the gain the server rounded to: {menu:?}"
     );

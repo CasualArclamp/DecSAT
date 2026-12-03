@@ -32,6 +32,8 @@ enum Play {
     StopRemote,
     StartNet,
     StopNet,
+    StartSdrpp,
+    StopSdrpp,
     #[cfg(all(windows, feature = "rtl"))]
     StartRtl,
     #[cfg(all(windows, feature = "rtl"))]
@@ -78,6 +80,7 @@ impl App {
             selected |= self.rtl_selected;
         }
         selected |= self.net_selected;
+        selected |= self.sdrpp.selected;
         selected |= self.remote.selected;
         selected
     }
@@ -302,6 +305,15 @@ impl App {
         } else {
             what
         };
+        let what = if self.path.is_none() && self.sdrpp.selected {
+            if self.sdrpp.running || self.sdrpp.connecting() {
+                Play::StopSdrpp
+            } else {
+                Play::StartSdrpp
+            }
+        } else {
+            what
+        };
         let what = if self.path.is_none() && self.remote.selected {
             if self.remote.running || self.remote.connecting() {
                 Play::StopRemote
@@ -314,6 +326,7 @@ impl App {
         let running = match what {
             Play::StopRemote => true,
             Play::StopNet => true,
+            Play::StopSdrpp => true,
             #[cfg(all(windows, feature = "rtl"))]
             Play::StopRtl => true,
             #[cfg(feature = "hackrf")]
@@ -343,6 +356,11 @@ impl App {
                 "Open the network IQ stream (Source ▸ Network IQ settings…)",
             ),
             Play::StopNet => ("⏹ Stop", "Close the network IQ stream"),
+            Play::StartSdrpp => (
+                "▶ Start",
+                "Start the SDR++ server's radio (Source ▸ SDR++ server settings…)",
+            ),
+            Play::StopSdrpp => ("⏹ Stop", "Stop the SDR++ server's radio"),
             #[cfg(all(windows, feature = "rtl"))]
             Play::StartRtl => ("▶ Start", "Start selected RTL-SDR dongle"),
             #[cfg(all(windows, feature = "rtl"))]
@@ -394,6 +412,11 @@ impl App {
             Play::StopNet => {
                 self.stop_source();
                 self.note = "Network IQ stopped".into();
+            }
+            Play::StartSdrpp => self.start_sdrpp(),
+            Play::StopSdrpp => {
+                self.stop_source();
+                self.note = "SDR++ server: radio stopped".into();
             }
             #[cfg(all(windows, feature = "rtl"))]
             Play::StartRtl => self.start_rtl(),
@@ -534,6 +557,17 @@ impl App {
                 );
                 return;
             }
+            if self.path.is_none() && self.sdrpp.selected {
+                ui.label(
+                    RichText::new(format!(
+                        "server tuner {}  ·  LO {}",
+                        format::freq(self.sdrpp.center_hz),
+                        format::freq(self.sdrpp.lo_hz),
+                    ))
+                    .weak(),
+                );
+                return;
+            }
             if self.path.is_none() && self.net_selected {
                 let tunes = self.net_control.as_ref().is_some_and(|c| c.is_rtl_tcp());
                 ui.label(
@@ -645,6 +679,14 @@ impl App {
                     self.remote.running,
                 )
             }
+            None if self.sdrpp.selected => {
+                let dot = if self.sdrpp.running { "● " } else { "" };
+                let rate = match self.sdrpp.rate() {
+                    r if r > 0.0 => format::rate(r),
+                    _ => self.sdrpp.addr.clone(),
+                };
+                (format!("{dot}SDR++ server · {rate}"), self.sdrpp.running)
+            }
             None if self.net_selected => {
                 let dot = if self.net_running { "● " } else { "" };
                 (
@@ -713,6 +755,7 @@ impl App {
                 self.path = None;
                 self.remote.selected = true;
                 self.net_selected = false;
+                self.sdrpp.selected = false;
                 #[cfg(all(windows, feature = "rtl"))]
                 {
                     self.rtl_selected = false;
@@ -745,6 +788,7 @@ impl App {
                 }
                 self.path = None;
                 self.remote.selected = false;
+                self.sdrpp.selected = false;
                 self.net_selected = true;
                 #[cfg(all(windows, feature = "rtl"))]
                 {
@@ -766,6 +810,40 @@ impl App {
                 ui.close();
             }
             ui.separator();
+            if ui
+                .selectable_label(self.path.is_none() && self.sdrpp.selected, "🖧 SDR++ server")
+                .on_hover_text(
+                    "A radio on another machine that runs `sdrpp --server`:                      ▶ Start connects and starts it",
+                )
+                .clicked()
+            {
+                if self.path.is_some() || !self.sdrpp.selected {
+                    self.stop_source();
+                }
+                self.path = None;
+                self.sdrpp.selected = true;
+                self.remote.selected = false;
+                self.net_selected = false;
+                #[cfg(all(windows, feature = "rtl"))]
+                {
+                    self.rtl_selected = false;
+                }
+                #[cfg(feature = "pluto")]
+                {
+                    self.pluto_selected = false;
+                }
+                #[cfg(all(windows, feature = "uhd"))]
+                {
+                    self.uhd_selected = false;
+                }
+                self.paused = false;
+                ui.close();
+            }
+            if ui.button("SDR++ server settings…").clicked() {
+                self.sdrpp.open = true;
+                ui.close();
+            }
+            ui.separator();
             #[cfg(all(windows, feature = "rtl"))]
             {
                 if ui
@@ -782,6 +860,7 @@ impl App {
                     self.rtl_selected = true;
                     self.net_selected = false;
                     self.remote.selected = false;
+                    self.sdrpp.selected = false;
                     #[cfg(feature = "pluto")]
                     {
                         self.pluto_selected = false;
@@ -815,6 +894,7 @@ impl App {
                     self.pluto_selected = true;
                     self.net_selected = false;
                     self.remote.selected = false;
+                    self.sdrpp.selected = false;
                     #[cfg(all(windows, feature = "rtl"))]
                     {
                         self.rtl_selected = false;
@@ -850,6 +930,7 @@ impl App {
                     self.uhd_selected = true;
                     self.net_selected = false;
                     self.remote.selected = false;
+                    self.sdrpp.selected = false;
                     #[cfg(all(windows, feature = "rtl"))]
                     {
                         self.rtl_selected = false;
@@ -900,6 +981,7 @@ impl App {
                         }
                         self.net_selected = false;
                         self.remote.selected = false;
+                        self.sdrpp.selected = false;
                         self.radio.device = d;
                         ui.close();
                     }

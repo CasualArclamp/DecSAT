@@ -27,6 +27,10 @@ pub struct Options {
     /// `--net URL --iq TYPE [--net-mhz MHZ]`: open a network IQ stream at
     /// start (with `--rate` and `--lo` as for the HackRF).
     pub net: Option<String>,
+    /// `--sdrpp HOST[:PORT]`: connect to an SDR++ server at start and start
+    /// its radio (`--net-mhz` is its tuning, `--lo` the LNB, `--iq` the
+    /// samples on the link).
+    pub sdrpp: Option<String>,
     /// `--remote HOST[:PORT] [--remote-radio KEY] [--remote-dumb]`: connect
     /// to a decsat-server at start (`--rate`, `--net-mhz` and `--lo` as for
     /// network IQ; `DECSAT_PASSWORD` if it needs one).
@@ -278,6 +282,10 @@ impl Options {
                     o.remote_radio = Some(v.to_string_lossy().into_owned());
                 }
                 Some("--remote-dumb") => o.remote_dumb = true,
+                Some("--sdrpp") => {
+                    let v = args.next().ok_or("--sdrpp needs an address")?;
+                    o.sdrpp = Some(v.to_string_lossy().into_owned());
+                }
                 Some("--net") => {
                     let v = args.next().ok_or("--net needs a URL")?;
                     o.net = Some(v.to_string_lossy().into_owned());

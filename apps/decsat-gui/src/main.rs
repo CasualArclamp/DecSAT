@@ -36,6 +36,7 @@ mod radar_scope;
 mod radio;
 mod remote_panel;
 mod row_pacer;
+mod sdrpp_panel;
 mod session;
 mod session_log;
 mod side_panel;
@@ -78,7 +79,7 @@ fn main() -> eframe::Result {
         Err(e) => {
             eprintln!("decsat-gui: {e}");
             eprintln!(
-                "usage: decsat-gui [capture] [--hackrf MHZ | --fobos MHZ | --airspy MHZ | --sdrplay MHZ | --remote HOST[:PORT] [--remote-radio KEY] [--remote-dumb]] [--rate MSPS] [--lo MHZ] [--plan FILE.json] [--claim-carriers] \
+                "usage: decsat-gui [capture] [--hackrf MHZ | --fobos MHZ | --airspy MHZ | --sdrplay MHZ | --remote HOST[:PORT] [--remote-radio KEY] [--remote-dumb] | --sdrpp HOST[:PORT] [--net-mhz MHZ]] [--rate MSPS] [--lo MHZ] [--plan FILE.json] [--claim-carriers] \
                  [--claim-auto] [--vfo-at OFFSET_HZ[:BW_HZ]] [--decoder id|ip|ts|dvbs|tpc|cdm600|cdm570|trunk|auto|fastlink|viterbi|cid|is19|bgan|aero|gmr2|beacon|p3|psk|tdma|pool|rec|spec[,…]] [--beacons] \
                  [--select N] [--view LO_HZ:HI_HZ] [--after SECS] [--screenshot OUT.png] [--ts-viewer] [--radar-scope] [--radar-range NM] \
                  [--radar-track HEX] [--play-audio] [--survey] [--tx-panel] [--radio-panel] [--remote-panel] [--bias-tee] [--decimate N] [--panel-scroll PX] [--lo-high] [--flip] [--amp] [--lna DB] [--vga DB] [--wireshark] [--session-log] [--biss-key KEY] [--watch] [--watch-after S]"
@@ -267,6 +268,22 @@ fn main() -> eframe::Result {
                 app.net_open = true;
                 app.start_net();
             }
+            if let Some(addr) = opts.sdrpp.clone() {
+                app.sdrpp.addr = addr;
+                if let Some(t) = opts
+                    .iq
+                    .and_then(|t| decsat_io::SdrppSample::parse(t.label()))
+                {
+                    app.sdrpp.sample = t;
+                }
+                if let Some(f) = opts.net_mhz {
+                    app.sdrpp.center_hz = f * 1e6;
+                }
+                app.sdrpp.lo_hz = opts.lo_mhz.unwrap_or(0.0) * 1e6;
+                // show the window, so a screenshot has the server's menu
+                app.sdrpp.open = true;
+                app.start_sdrpp();
+            }
             Ok(Box::new(app))
         }),
     )
@@ -407,6 +424,8 @@ struct App {
     /// one setting for every receiver, see `decimation`.
     decimation: u32,
     net_control: Option<decsat_io::NetIqControl>,
+    /// An SDR++ server as the receiver.
+    sdrpp: sdrpp_panel::SdrppUi,
     /// A DecSAT server as the source, and this app as one.
     remote: remote_panel::RemotePanel,
     /// The radio's tuning the VFOs were last placed against (`None` until
@@ -563,6 +582,7 @@ impl Default for App {
             net_running: false,
             decimation: 1,
             net_control: None,
+            sdrpp: sdrpp_panel::SdrppUi::default(),
             remote: Default::default(),
             #[cfg(feature = "hackrf")]
             tuned_hz: None,
@@ -711,8 +731,23 @@ impl App {
         if self.net_selected {
             active = "net";
         }
+        if self.sdrpp.selected {
+            active = "sdrpp";
+        }
         if self.remote.selected {
             active = "remote";
+        }
+        for (k, v) in [
+            ("addr", self.sdrpp.addr.clone()),
+            ("iq", self.sdrpp.sample.label().into()),
+            (
+                "zstd",
+                if self.sdrpp.compression { "1" } else { "0" }.into(),
+            ),
+            ("center", self.sdrpp.center_hz.to_string()),
+            ("lo", self.sdrpp.lo_hz.to_string()),
+        ] {
+            p.push((format!("device.sdrpp.{k}"), v));
         }
         p.push(("device.selected".into(), active.into()));
         for (k, v) in [
@@ -1215,8 +1250,24 @@ impl App {
         if let Some(v) = get("device.remote.bits").and_then(|s| s.parse().ok()) {
             self.remote.bits = v;
         }
+        if let Some(v) = get("device.sdrpp.addr") {
+            self.sdrpp.addr = v.to_string();
+        }
+        if let Some(v) = get("device.sdrpp.iq").and_then(decsat_io::SdrppSample::parse) {
+            self.sdrpp.sample = v;
+        }
+        if let Some(v) = get("device.sdrpp.zstd") {
+            self.sdrpp.compression = v == "1";
+        }
+        if let Some(v) = get("device.sdrpp.center").and_then(|s| s.parse().ok()) {
+            self.sdrpp.center_hz = v;
+        }
+        if let Some(v) = get("device.sdrpp.lo").and_then(|s| s.parse().ok()) {
+            self.sdrpp.lo_hz = v;
+        }
         match get("device.selected") {
             Some("remote") => self.remote.selected = true,
+            Some("sdrpp") => self.sdrpp.selected = true,
             Some("net") => self.net_selected = true,
             #[cfg(all(windows, feature = "uhd"))]
             Some("uhd") => self.uhd_selected = true,
@@ -1327,6 +1378,9 @@ impl App {
         }
         if self.path.is_none() && self.net_selected {
             return self.mix(self.net_lo_hz, self.net_settings.center_hz);
+        }
+        if self.path.is_none() && self.sdrpp.selected {
+            return self.mix(self.sdrpp.lo_hz, self.sdrpp.center_hz);
         }
         #[cfg(feature = "hackrf")]
         if self.path.is_none() {
@@ -1447,6 +1501,7 @@ impl App {
         self.stop_source();
         self.path = None;
         self.remote.selected = true;
+        self.sdrpp.selected = false;
         let p = decsat_remote::msg::SmartParams {
             fft_size: self.opts.fft_size as u32,
             rows_per_sec: self.opts.rows_per_sec as f32,
@@ -1834,6 +1889,9 @@ impl App {
         }
         self.net_running = false;
         self.net_control = None;
+        // The connection to an SDR++ server stays: its menu is set while
+        // the radio is stopped.
+        self.sdrpp.stopped();
         self.remote.running = false;
         self.remote.control = None;
         self.remote.cancel_connect();
@@ -2051,6 +2109,10 @@ impl App {
     /// (Re)start the engine on the current source with the current settings,
     /// keeping the VFOs.
     fn restart(&mut self) {
+        if self.sdrpp.running {
+            self.start_sdrpp();
+            return;
+        }
         #[cfg(all(windows, feature = "uhd"))]
         if self.uhd_running {
             self.start_uhd();
@@ -2611,6 +2673,9 @@ impl App {
         if self.net_running {
             return self.net_control.as_ref().is_some_and(|c| c.is_rtl_tcp());
         }
+        if self.sdrpp.running {
+            return true;
+        }
         #[cfg(feature = "hackrf")]
         {
             self.path.is_none() && self.live.is_some()
@@ -2629,6 +2694,10 @@ impl App {
         if self.remote.selected && self.path.is_none() {
             self.retune_remote(self.unmix(self.remote.lo_hz, rf).max(0.0));
             self.rf_center_mhz = rf / 1e6;
+            return;
+        }
+        if self.sdrpp.selected && self.path.is_none() {
+            self.sdrpp_set_rf(rf);
             return;
         }
         if self.net_selected && self.path.is_none() {
@@ -2819,13 +2888,15 @@ impl App {
         #[allow(unused_mut)]
         let mut lo = if self.net_selected {
             self.net_lo_hz
+        } else if self.sdrpp.selected {
+            self.sdrpp.lo_hz
         } else if self.remote.selected {
             self.remote.lo_hz
         } else {
             0.0
         };
         #[cfg(feature = "hackrf")]
-        if !self.net_selected && !self.remote.selected {
+        if !self.net_selected && !self.remote.selected && !self.sdrpp.selected {
             lo = self.radio.lnb_lo_mhz * 1e6;
         }
         #[cfg(all(windows, feature = "rtl"))]
@@ -2950,6 +3021,10 @@ impl App {
         }
         if self.net_selected {
             self.note = "Network IQ: the wideband sweep needs a radio DecSAT tunes".into();
+            return None;
+        }
+        if self.sdrpp.selected {
+            self.note = "SDR++ server: the wideband sweep needs a local radio".into();
             return None;
         }
         #[cfg(all(windows, feature = "rtl"))]
@@ -3083,6 +3158,10 @@ impl App {
         }
         if self.net_selected {
             self.start_net();
+            return;
+        }
+        if self.sdrpp.selected {
+            self.start_sdrpp();
             return;
         }
         #[cfg(all(windows, feature = "rtl"))]
@@ -3600,6 +3679,8 @@ impl eframe::App for App {
         self.rtl_panel(ui.ctx());
         self.net_auto_rate();
         self.net_panel(ui.ctx());
+        self.tick_sdrpp(ui.ctx());
+        self.sdrpp_panel(ui.ctx());
         self.remote_window(ui.ctx());
         self.tick_remote();
         self.streamreader.show(ui);

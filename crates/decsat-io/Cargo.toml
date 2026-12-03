@@ -1,7 +1,7 @@
 # made by CasualArclamp
 [package]
 name = "decsat-io"
-description = "DecSAT I/O: IQ file replay/record and the HackRF, Fobos SDR, Airspy and ADALM-PLUTO front ends"
+description = "DecSAT I/O: IQ file replay/record, the HackRF, Fobos SDR, Airspy and ADALM-PLUTO front ends, network IQ and the SDR++ server client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
