@@ -191,10 +191,8 @@ fn serve(mut s: TcpStream, seen: &Mutex<Seen>) -> std::io::Result<()> {
         if st.running {
             let body = baseband(&mut st);
             if st.compression {
-                let z = ruzstd::encoding::compress_to_vec(
-                    body.as_slice(),
-                    ruzstd::encoding::CompressionLevel::Fastest,
-                );
+                // Level 1, as `server.cpp` compresses.
+                let z = zstd::bulk::compress(&body, 1).unwrap();
                 s.write_all(&packet(PACKET_BASEBAND_COMPRESSED, &z))?;
             } else {
                 s.write_all(&packet(PACKET_BASEBAND, &body))?;

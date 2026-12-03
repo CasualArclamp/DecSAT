@@ -43,4 +43,6 @@ libairspy-rs = { version = "0.2.1", optional = true }
 # carries one copy.
 nusb = { version = "0.1.14", optional = true }
 futures-lite = { version = "2", optional = true }
-ruzstd = "0.9.1"
+# Zstandard for the SDR++ server's compressed baseband; the crate decsat-remote
+# already brings in.
+zstd = "0.13"

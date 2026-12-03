@@ -403,14 +403,8 @@ fn run_reader(
 /// One Zstandard frame into bytes. `None` for a frame that does not decode
 /// (it is dropped, as SDR++ does) or that is larger than any baseband body.
 fn decompress(frame: &[u8]) -> Option<Vec<u8>> {
-    // Rust note: `ruzstd` is a Zstandard decoder in pure Rust, so the exe
-    // needs no C library. `take` bounds what a bad frame can make it allocate.
-    let dec = ruzstd::decoding::StreamingDecoder::new(frame).ok()?;
-    let mut out = Vec::new();
-    dec.take(MAX_BASEBAND as u64 + 1)
-        .read_to_end(&mut out)
-        .ok()?;
-    (out.len() <= MAX_BASEBAND).then_some(out)
+    // The second argument bounds what a bad frame can make this allocate.
+    zstd::bulk::decompress(frame, MAX_BASEBAND).ok()
 }
 
 /// Append the samples of one baseband body to `out`
