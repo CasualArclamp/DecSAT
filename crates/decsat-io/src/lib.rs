@@ -4,12 +4,14 @@
 //! Everything upstream of the demodulator talks to an [`IqSource`]: an IQ file
 //! (replay, and the only way to handle transponders wider than the HackRF),
 //! the live HackRF One, Fobos SDR, Airspy, SDRplay RSP or ADALM-PLUTO, or IQ over the network
-//! ([`net`]: SDR++'s IQ Exporter, GNU Radio, rtl_tcp). Recording goes out
+//! ([`net`]: SDR++'s IQ Exporter, GNU Radio, rtl_tcp; [`sdrpp`]: an SDR++
+//! server). Recording goes out
 //! through [`IqFileWriter`].
 
 pub mod decimate;
 pub mod file;
 pub mod net;
+pub mod sdrpp;
 #[cfg(feature = "pluto")]
 pub mod pluto;
 #[cfg(all(windows, feature = "uhd"))]
@@ -41,6 +43,7 @@ pub mod sdrplay;
 pub use decimate::{DECIMATIONS, Decimate, snap_decimation};
 pub use file::{IqFileReader, IqFileWriter, format_from_path};
 pub use net::{NetIqControl, NetIqSettings, NetIqSource, NetMode, NetSample};
+pub use sdrpp::{SdrppControl, SdrppSample, SdrppSettings, SdrppSource};
 pub use wav::{CaptureInfo, WavIq, probe_capture};
 
 #[cfg(feature = "airspy")]
