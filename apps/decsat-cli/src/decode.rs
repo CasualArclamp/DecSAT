@@ -27,6 +27,8 @@ pub struct DecodeArgs {
     pub net: Option<String>,
     /// Live: raw IQ from a decsat-server.
     pub remote: crate::remote::RemoteIqArgs,
+    /// Live: an SDR++ server.
+    pub sdrpp: crate::sdrpp::SdrppArgs,
     pub iq: String,
     pub lna: u16,
     pub vga: u16,
@@ -298,12 +300,17 @@ pub fn decode(a: DecodeArgs) -> Result<()> {
         || a.sdrplay.is_some()
         || a.pluto.is_some()
         || a.net.is_some()
+        || a.sdrpp.sdrpp.is_some()
         || a.remote.remote.is_some();
     let (source, rate): (Box<dyn IqSource>, f64) = if let Some(addr) = &a.remote.remote {
         let want = a.rate.context("give --rate: the radio's sample rate")?;
         let src = crate::remote::open_iq(&a.remote, addr, want)?;
         let rate = src.sample_rate();
         println!("live from {} (receive only)", src.describe());
+        (Box::new(src), rate)
+    } else if let Some(addr) = &a.sdrpp.sdrpp {
+        let src = crate::sdrpp::open(&a.sdrpp, addr)?;
+        let rate = src.sample_rate();
         (Box::new(src), rate)
     } else if a.net.is_some() {
         use decsat_io::{NetIqSettings, NetIqSource, NetSample};
@@ -374,7 +381,7 @@ pub fn decode(a: DecodeArgs) -> Result<()> {
                 (Box::new(reader), rate)
             }
             (None, None) => bail!(
-                "give a capture, --hackrf / --fobos / --airspy / --sdrplay / --pluto <MHz> or --net tcp://HOST:PORT"
+                "give a capture, --hackrf / --fobos / --airspy / --sdrplay / --pluto <MHz>, --net tcp://HOST:PORT or --sdrpp HOST"
             ),
         }
     };

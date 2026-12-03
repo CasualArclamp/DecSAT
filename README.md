@@ -55,6 +55,7 @@ the test status of each item.
 | ADALM-PLUTO, Pluto+, LibreSDR | 0.26 to 61.44 MS/s, USB or network. Not tested on hardware |
 | SDRplay, RTL-SDR, UHD | Set them in the radio window |
 | Network IQ | SDR++, GNU Radio, rtl_tcp. TCP or UDP |
+| SDR++ server | `sdrpp --server`. DecSAT tunes it and shows its menu |
 | IQ files | `cs8`, `cu8`, `cs16`, `cs24`, `cf32`, and `.wav` with two channels |
 | `decsat-server` | A radio on a different computer. See [`docs/REMOTE.md`](docs/REMOTE.md) |
 

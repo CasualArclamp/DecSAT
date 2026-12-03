@@ -1,7 +1,7 @@
 # made by CasualArclamp
 [package]
 name = "decsat-io"
-description = "DecSAT I/O: IQ file replay/record and the HackRF, Fobos SDR, Airspy and ADALM-PLUTO front ends"
+description = "DecSAT I/O: IQ file replay/record, the HackRF, Fobos SDR, Airspy and ADALM-PLUTO front ends, network IQ and the SDR++ server client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -43,3 +43,6 @@ libairspy-rs = { version = "0.2.1", optional = true }
 # carries one copy.
 nusb = { version = "0.1.14", optional = true }
 futures-lite = { version = "2", optional = true }
+# Zstandard for the SDR++ server's compressed baseband; the crate decsat-remote
+# already brings in.
+zstd = "0.13"

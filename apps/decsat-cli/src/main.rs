@@ -14,6 +14,7 @@ mod pcap;
 mod record;
 mod remote;
 mod scene;
+mod sdrpp;
 mod tx;
 
 use std::path::PathBuf;
@@ -172,6 +173,8 @@ enum Command {
         net: Option<String>,
         #[command(flatten)]
         remote: remote::RemoteIqArgs,
+        #[command(flatten)]
+        sdrpp: sdrpp::SdrppArgs,
         /// The network stream's sample type: int8, uint8, int16, int32 or
         /// float32.
         #[arg(long, default_value = "int8")]
@@ -478,6 +481,7 @@ fn main() -> Result<()> {
             hackrf,
             net,
             remote,
+            sdrpp,
             iq,
             lna,
             vga,
@@ -531,6 +535,7 @@ fn main() -> Result<()> {
                 hackrf,
                 net,
                 remote,
+                sdrpp,
                 iq,
                 lna,
                 vga,

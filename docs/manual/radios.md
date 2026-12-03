@@ -223,3 +223,49 @@ TCP). It is not yet tried on hardware.
 decsat decode --pluto 1450 --rate 4e6 --pluto-gain 40 --decoder id --offset 200e3 --bandwidth 300e3
 decsat decode --plutoplus 1450 --pluto-uri ip:192.168.1.50 --rate 20e6 --pluto-gain agc --decoder ts --offset -1.2e6
 ```
+
+## SDR++ server
+
+SDR++ has a server mode: `sdrpp --server` on the computer that has the
+radio. DecSAT connects to it as SDR++ does. Thus each radio that SDR++
+controls is a DecSAT radio, also across a network.
+
+- The server gives its sample rate. You do not enter it.
+- DecSAT tunes the server. The frequency display and the waterfall tune it
+  as they tune a local radio.
+- The server sends the menu of its radio: the source, the sample rate and
+  the gains. DecSAT shows this menu in the settings window, and you set it
+  there.
+- Most radios let you change the source and the sample rate only while the
+  radio is stopped. **Connect** opens the menu and keeps the radio stopped.
+- When the sample rate of the server changes, DecSAT starts again on the
+  new rate.
+- The server serves one client at a time.
+
+Select **SDR++ server** in the source menu. Enter the address in the
+settings window (`HOST` or `HOST:PORT`; the default port is 5259). The main
+Start button connects, if necessary, and starts the radio.
+
+**Samples on the link.** The selections are int8, int16 (the default of
+SDR++) and float32. The server scales each buffer to its peak before it
+makes integers, so int8 keeps weak signals. An 8 MS/s span is 128 Mbit/s as
+int8 and 256 Mbit/s as int16. **Zstandard** compresses the link. It uses CPU
+at the two ends, and it gains little on noise.
+
+The server knows nothing about an LNB. Enter the LO of the LNB in the
+window (RF = tuner IF + LO).
+
+It was tested with SDR++ 1.3.2 on Windows on the same computer, with the
+Network source of SDR++ as its radio. It is not yet tried across a network
+or with a radio that SDR++ controls directly.
+
+```
+decsat decode --sdrpp 192.168.1.20 --sdrpp-menu --decoder id --seconds 1        # show the menu of the server
+decsat decode --sdrpp 192.168.1.20 --sdrpp-set "##sdrpp_server_src_sel=RTL-SDR" --sdrpp-mhz 1090 --decoder id
+decsat decode --sdrpp pi.local:5259 --sdrpp-mhz 1450 --sdrpp-iq int8 --decoder ts --offset 1.2e6 --bandwidth 1.2e6
+```
+
+`--sdrpp-set LABEL=VALUE` sets one widget of the menu before the start.
+The label is the text that `--sdrpp-menu` shows in quotation marks. A list
+takes the number or the text of an item. Give the option again for each
+widget.
