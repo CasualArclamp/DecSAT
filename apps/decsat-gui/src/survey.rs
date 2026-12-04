@@ -185,6 +185,8 @@ pub fn pick(ident: &Identification) -> Result<DecoderKind, Outcome> {
         Verdict::NotDvbS2 { hint } if decsat_engine::names_beacon(hint) => Ok(DecoderKind::Beacon),
         // An Inmarsat BGAN forward carrier (its bearer's unique word found).
         Verdict::NotDvbS2 { hint } if decsat_engine::names_bgan(hint) => Ok(DecoderKind::Bgan),
+        // An Inmarsat-C TDM (its unique word found).
+        Verdict::NotDvbS2 { hint } if decsat_engine::names_stdc(hint) => Ok(DecoderKind::Stdc),
         // A TDMA carrier's bursts: the burst analyser reads them.
         _ if ident.bursts.is_some() => Ok(DecoderKind::Tdma),
         // Bi-phase chips on their own: most likely one sideband of a

@@ -52,6 +52,9 @@ const MIN_FRAME_SPACING: usize = 1000;
 /// How far the measured symbol rate may sit from BGAN's 151.2 kBd for its
 /// unique word to be looked for (the search is not cheap, so it is gated).
 const BGAN_RATE_TOLERANCE: f64 = 0.02;
+/// How near 1200 Bd a carrier's rate must be for the Inmarsat-C unique-word
+/// test.
+const STDC_RATE_TOLERANCE: f64 = 0.02;
 
 /// Where a symbol-rate figure came from, best last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -239,6 +242,12 @@ pub fn names_is19_call(hint: &str) -> bool {
 /// (the beacon decoder reads it).
 pub fn names_beacon(hint: &str) -> bool {
     hint.starts_with("Satellite beacon")
+}
+
+/// A [`Verdict::NotDvbS2`] hint names an Inmarsat-C (STD-C) TDM (its
+/// unique word found: the STD-C decoder reads it).
+pub fn names_stdc(hint: &str) -> bool {
+    hint.contains("Inmarsat-C (STD-C)")
 }
 
 /// A [`Verdict::NotDvbS2`] hint names an Inmarsat BGAN forward carrier (its
@@ -650,6 +659,290 @@ pub fn symbol_rate_moved(x: &[Iq], rate: f64, rs: f64) -> Option<f64> {
     (strength > 15.0 && (f - rs).abs() > 0.02 * rs).then_some(f)
 }
 
+/// Above this, a timing loop has not settled on a symbol rate. On LES
+/// TDMs (square pulses through a matched filter for α = 0.35) the true
+/// rate and its multiples settle at 0.16–0.28; rates that are no multiple
+/// of it stay at 0.47–0.61.
+const COMB_TIMING_LOCK: f32 = 0.35;
+/// How much worse the loop may do at a fundamental it has not settled on
+/// than at the line it came from. A weak comb's do about the same (0.47 at
+/// 1200 Bd and 0.45 at 3600 on a TDM at Es/N0 5 dB); a carrier's rate
+/// halved does far worse (0.55 against 0.2). A strong comb's fundamental
+/// settles, if a little worse than a harmonic (0.28 at 1200 Bd and 0.19 at
+/// 2400 on the NCS).
+const COMB_TIMING_SLACK: f32 = 0.08;
+/// Multiples of a fundamental tried below a line (in a VFO wide enough for
+/// the NCS's sidelobes its strongest line was the fifth, 6000 Hz).
+const COMB_MAX_HARMONIC: u32 = 6;
+/// Each line of a comb stands this far over the envelope spectrum's
+/// background, dB, at its exact place (±[`COMB_PLACE_BINS`]). A chance
+/// peak that high in 5 bins is about 6 %; two more, 0.4 %.
+const COMB_LINE_DB: f32 = 8.0;
+const COMB_PLACE_BINS: i64 = 2;
+/// A line this far over the envelope spectrum's background, dB, must sit
+/// on a multiple of a fundamental the timing loop has not settled on.
+const COMB_STRONG_DB: f32 = 15.0;
+/// How far under a strong comb's mean its 1.5th multiple must be, dB.
+const COMB_HALF_DOWN_DB: f32 = 10.0;
+/// How far under a strong comb's second multiple its odd ones may be, on
+/// average, dB (a weak TDM's: 5–7).
+const COMB_ODD_DOWN_DB: f32 = 12.0;
+/// How near a multiple, as a share.
+const COMB_MULTIPLE_TOLERANCE: f64 = 0.003;
+
+/// Where Gardner's loop settles at `rs` on `bb`: its smoothed error level
+/// (small once locked).
+fn timing_error_at(bb: &[Iq], rate: f64, rs: f64) -> f32 {
+    let sps = rate / rs;
+    if sps < 2.0 {
+        return f32::INFINITY;
+    }
+    let mut mf = Fir::new(rrc_taps(sps, 0.35, 12));
+    let mut f = Vec::with_capacity(bb.len());
+    mf.process(bb, &mut f);
+    Agc::new(1.0, 1.0).process(&mut f);
+    let mut ss = SymbolSync::new(sps, 0.01, 0.03);
+    let mut sym = Vec::with_capacity((bb.len() as f64 / sps) as usize + 16);
+    ss.process(&f, &mut sym);
+    ss.error_level()
+}
+
+/// The squared envelope's power spectrum, for looking at many lines.
+struct EnvelopeSpectrum {
+    pw: Vec<f32>,
+    bin_hz: f64,
+}
+
+impl EnvelopeSpectrum {
+    fn new(bb: &[Iq], rate: f64) -> Option<Self> {
+        let n = pow2_floor(bb.len(), 1 << 20);
+        if n < 256 {
+            return None;
+        }
+        let mean = bb[..n].iter().map(|s| s.norm_sqr()).sum::<f32>() / n as f32;
+        let mut buf: Vec<Iq> = bb[..n]
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let w = 0.5 - 0.5 * (std::f32::consts::TAU * k as f32 / n as f32).cos();
+                Iq::new((s.norm_sqr() - mean) * w, 0.0)
+            })
+            .collect();
+        FftPlanner::new().plan_fft_forward(n).process(&mut buf);
+        Some(EnvelopeSpectrum {
+            pw: buf[..n / 2].iter().map(|c| c.norm_sqr()).collect(),
+            bin_hz: rate / n as f64,
+        })
+    }
+
+    /// The strongest bin within ±[`COMB_PLACE_BINS`] of `f`, over the
+    /// median of ±2 % around it, dB. `None` past the spectrum's end.
+    fn at(&self, f: f64) -> Option<f32> {
+        let k = (f / self.bin_hz).round() as i64;
+        let wide = ((0.02 * f / self.bin_hz) as i64).max(8);
+        if k - wide < 1 || (k + wide) as usize >= self.pw.len() {
+            return None;
+        }
+        let peak = (k - COMB_PLACE_BINS..=k + COMB_PLACE_BINS)
+            .map(|i| self.pw[i as usize])
+            .fold(0.0f32, f32::max);
+        let mut band: Vec<f32> = (k - wide..=k + wide).map(|i| self.pw[i as usize]).collect();
+        band.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        Some(10.0 * (peak / band[band.len() / 2].max(1e-30)).log10())
+    }
+
+    /// The strong lines from `lo` to `hi`: bins each the highest within
+    /// ±0.5 % of it, and [`COMB_STRONG_DB`] over the median of ±2 % around
+    /// it (the background slopes: the VFO's filter takes the envelope's
+    /// upper part down).
+    fn strong_lines(&self, lo: f64, hi: f64) -> Vec<f64> {
+        let (a, b) = (
+            ((lo / self.bin_hz) as usize).max(1),
+            ((hi / self.bin_hz) as usize).min(self.pw.len() - 1),
+        );
+        (a..=b)
+            .filter(|&k| {
+                let half = ((0.005 * k as f64) as usize).max(2);
+                (k.saturating_sub(half)..=(k + half).min(self.pw.len() - 1))
+                    .all(|i| self.pw[i] <= self.pw[k])
+                    && self
+                        .at(k as f64 * self.bin_hz)
+                        .is_some_and(|db| db >= COMB_STRONG_DB)
+            })
+            .map(|k| k as f64 * self.bin_hz)
+            .collect()
+    }
+
+    /// Lines at `f`, 2`f` and 3`f`, as far below 0.45 of `rate` as they
+    /// reach (two at least), each [`COMB_LINE_DB`] up at its exact place:
+    /// their mean level, dB.
+    fn comb_at(&self, f: f64, rate: f64) -> Option<f32> {
+        let mut seen = Vec::with_capacity(3);
+        for j in 1..=3 {
+            let h = f * f64::from(j);
+            if h > 0.45 * rate {
+                break;
+            }
+            match self.at(h) {
+                Some(d) if d >= COMB_LINE_DB => seen.push(d),
+                _ => return None,
+            }
+        }
+        (seen.len() >= 2).then(|| seen.iter().sum::<f32>() / seen.len() as f32)
+    }
+}
+
+/// Whether `x`, its carrier mixed from `center_hz` to DC, is one carrier of
+/// square pulses: the squared envelope's strongest line stands
+/// [`COMB_STRONG_DB`] up, and it or a fraction of it to
+/// 1/[`COMB_MAX_HARMONIC`] has a comb (its first three multiples each
+/// [`COMB_LINE_DB`] up at its exact place). Two carriers put one line in
+/// it, at their spacing, and no comb. (In a 9.7 kHz VFO, over 2 s, the
+/// NCS's lines at 1200, 2400 and 3600 Hz stood 12, 16 and 20 dB up.)
+fn square_pulses(x: &[Iq], rate: f64, center_hz: f64) -> bool {
+    let mut bb = x.to_vec();
+    mix_down(&mut bb, rate, center_hz);
+    let env: Vec<Iq> = bb.iter().map(|s| Iq::new(s.norm_sqr(), 0.0)).collect();
+    let Some((l, db)) = strongest_line(&env, rate, 0.01 * rate, 0.45 * rate) else {
+        return false;
+    };
+    let Some(spec) = EnvelopeSpectrum::new(&bb, rate) else {
+        return false;
+    };
+    db >= COMB_STRONG_DB
+        && (1..=COMB_MAX_HARMONIC).any(|k| {
+            let f = l / f64::from(k);
+            3.0 * f <= 0.45 * rate && spec.comb_at(f, rate).is_some()
+        })
+}
+
+/// The symbol rate when the squared envelope's lines are a comb: the
+/// lowest rate, among `rs` and the strongest line from 0.3 to 3 times the
+/// band's guess, and those divided by 2 to [`COMB_MAX_HARMONIC`], that
+/// either has a comb of lines at its multiples (each at its exact place),
+/// or has a clear line of its own and a timing loop settles on. If the
+/// loop settles at the line the rate came from, it must settle at the rate
+/// too; if not (a weak carrier), it must not do much worse there
+/// ([`COMB_TIMING_SLACK`]) and every strong line must fall on one of its
+/// multiples. No rate below `least` is taken (half the main lobe's
+/// half-power width: a weak TDM's stray 400 Hz lines made a comb whose
+/// 400 Bd would fill 350 Hz, where the lobe is 1 kHz wide). A strong comb
+/// (its lines [`COMB_STRONG_DB`] up on average) needs no timing test and
+/// beats the rest: the loop's error level depends on the signal's level
+/// (0.43 at 1200 Bd on LES 112 at Es/N0 10 dB, lines 32–36 dB up), and no
+/// chance peaks make one. (A weak TDM over 20 s: 14, 24 and 16 dB, with a
+/// stray line at 1600 Hz that no multiple of 1200 explains.) Then a rate the loop settles on
+/// beats one it does not; among those it does not, the one it does best
+/// at. `None`
+/// when that is `rs` itself, or nothing qualifies (then `rs` stands).
+///
+/// A carrier shaped by a root-raised cosine has its one line at its rate
+/// and none at its fractions, so it does not move. The tests keep out
+/// lines that are no symbol rate (a recording's 400 Hz on one LES TDM: no
+/// line at 800 Hz, and the loop does not settle at 400 Bd). The comb
+/// carries a weak carrier, where the loop's error level alone no longer
+/// tells (LES TDMs at Es/N0 5 dB: 0.47 at 1200 Bd, 0.51–0.61 elsewhere,
+/// and over 2 s the 1200 Hz line only 8–12 dB up, the 2400 Hz one 18–21).
+pub fn comb_fundamental(bb: &[Iq], rate: f64, guess: f64, rs: f64, least: f64) -> Option<f64> {
+    let spec = EnvelopeSpectrum::new(bb, rate)?;
+    let env: Vec<Iq> = bb.iter().map(|s| Iq::new(s.norm_sqr(), 0.0)).collect();
+    let hi = (3.0 * guess).min(0.45 * rate);
+    let wide = strongest_line(&env, rate, 0.3 * guess, hi)
+        .filter(|&(_, db)| db > 12.0)
+        .map(|(f, _)| f);
+    let strong = spec.strong_lines(0.3 * guess, hi);
+    // Every strong line on a multiple of `f`.
+    let explains = |f: f64| {
+        strong.iter().all(|&l| {
+            let m = (l / f).round().max(1.0);
+            (l / (m * f) - 1.0).abs() <= COMB_MULTIPLE_TOLERANCE
+        })
+    };
+    let candidates = || std::iter::once(rs).chain(wide);
+    // A strong comb: the lowest fundamental whose lines stand
+    // [`COMB_STRONG_DB`] up on average (in a wide VFO a TDM's third
+    // multiple outstands the first: three times the rate has a comb too).
+    // Little halfway between its first two lines: 2/3 of the rate (800 Hz
+    // at 1200 Bd) has the rate's line there, and twice the rate has three
+    // times it (a TDM's own 1800 Hz line stood 14–17 dB under its comb).
+    // Its odd multiples near its second: half the rate has the rate's
+    // lines at its even ones, only stray ones at its odd (an NCS at 600 Hz:
+    // 9 and 14 dB beside 29).
+    let strong_comb = candidates()
+        .flat_map(|c| (1..=COMB_MAX_HARMONIC).map(move |k| c / f64::from(k)))
+        .filter(|&f| f >= least)
+        .filter(|&f| {
+            let Some(m) = spec.comb_at(f, rate) else {
+                return false;
+            };
+            let level = |h: f64| (h <= 0.45 * rate).then(|| spec.at(h)).flatten();
+            let odd: Vec<f32> = [f, 3.0 * f].into_iter().filter_map(level).collect();
+            let even = level(2.0 * f).unwrap_or(f32::NEG_INFINITY);
+            m >= COMB_STRONG_DB
+                && level(1.5 * f).is_none_or(|d| d < m - COMB_HALF_DOWN_DB)
+                && odd.iter().sum::<f32>() / odd.len() as f32 >= even - COMB_ODD_DOWN_DB
+        })
+        .min_by(f64::total_cmp);
+    if let Some(f) = strong_comb {
+        return Some(f).filter(|b| (b / rs - 1.0).abs() > 0.01);
+    }
+    // Failing that, the lowest rate the loop settles on (a comb's
+    // multiples settle too); failing that, of those it does not, where it
+    // does best (on a weak TDM 0.45 at 1200 Bd, 0.54 at an 800 Bd its stray
+    // lines suggested). As (settled, rate, error).
+    let mut best: Option<(bool, f64, f32)> = None;
+    for c in candidates() {
+        let mut at_c: Option<f32> = None;
+        for k in (1..=COMB_MAX_HARMONIC).rev() {
+            let f = c / f64::from(k);
+            if f < least {
+                continue;
+            }
+            if best.is_some_and(|(l, b, _)| l && f >= b * 0.99) {
+                continue;
+            }
+            let comb = k > 1 && spec.comb_at(f, rate).is_some();
+            let line = if k == 1 {
+                Some(f)
+            } else {
+                cyclic_symbol_rate(bb, rate, f, 0.01).map(|(r, _)| r)
+            };
+            if !comb && line.is_none() {
+                continue;
+            }
+            let r = line.unwrap_or(f);
+            let err = timing_error_at(bb, rate, r);
+            let base = *at_c.get_or_insert_with(|| timing_error_at(bb, rate, c));
+            let locked = err < COMB_TIMING_LOCK;
+            let settles = line.is_some() && locked;
+            // Where the loop settles at the line, the fundamental of a
+            // strong carrier settles too (0.25–0.28 on the TDMs); a rate
+            // halved by stray lines does not (0.53). On a weak carrier,
+            // settled nowhere, it must not do much worse.
+            let timing_fits = if base < COMB_TIMING_LOCK {
+                locked
+            } else {
+                locked || (err <= base + COMB_TIMING_SLACK && explains(r))
+            };
+            if !((comb || settles) && timing_fits) {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((l, _, _)) if l != locked => locked,
+                Some((_, b, _)) if locked => r < b * 0.99,
+                Some((_, _, e)) => err < e,
+            };
+            if better {
+                best = Some((locked, r, err));
+            }
+            break;
+        }
+    }
+    best.map(|(_, r, _)| r)
+        .filter(|b| (b / rs - 1.0).abs() > 0.01)
+}
+
 /// Raised-cosine power-spectrum shape (0..1) at offset `f` from centre.
 fn rc_shape(f: f64, rs: f64, alpha: f64) -> f64 {
     let a = f.abs();
@@ -1039,6 +1332,42 @@ const TONE_BINS: usize = 8;
 const TONE_FRACTION: f64 = 0.5;
 
 /// The highest bin of an fftshifted spectrum.
+/// The main lobe's width at half its power over `floor_db`, Hz: from the
+/// highest bin of `db` (FFT-shifted, smoothed over a tenth of `guess` Hz,
+/// so a line on the carrier is not taken for its lobe), out each way
+/// while the power over the floor stays above half the peak's. Square
+/// pulses' sinc² is 0.88 symbol rates wide there, a root-raised cosine's
+/// one.
+fn half_power_width(db: &[f32], rate: f64, floor_db: f32, guess: f64) -> f64 {
+    let n = db.len();
+    if n < 8 {
+        return 0.0;
+    }
+    let fl = 10f32.powf(floor_db / 10.0);
+    let lin: Vec<f32> = db
+        .iter()
+        .map(|&d| (10f32.powf(d / 10.0) - fl).max(0.0))
+        .collect();
+    let h = ((0.05 * guess * n as f64 / rate) as usize).max(2);
+    let smooth: Vec<f32> = (0..n)
+        .map(|k| {
+            let (a, b) = (k.saturating_sub(h), (k + h).min(n - 1));
+            lin[a..=b].iter().sum::<f32>() / (b - a + 1) as f32
+        })
+        .collect();
+    let k0 = peak_bin(&smooth);
+    let half = smooth[k0] / 2.0;
+    let mut a = k0;
+    while a > 0 && smooth[a - 1] >= half {
+        a -= 1;
+    }
+    let mut b = k0;
+    while b + 1 < n && smooth[b + 1] >= half {
+        b += 1;
+    }
+    (b - a + 1) as f64 * rate / n as f64
+}
+
 fn peak_bin(db: &[f32]) -> usize {
     db.iter()
         .enumerate()
@@ -1147,8 +1476,10 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
     }
 
     // Two or more carriers with noise between them: there is no one centre
-    // or symbol rate to demodulate at.
-    if band.gap {
+    // or symbol rate to demodulate at. Unless the "gaps" are the nulls of
+    // one carrier of square pulses (sinc²: an Inmarsat-C TDM in a VFO wide
+    // enough for its sidelobes).
+    if band.gap && !square_pulses(x, rate, band.center_hz) {
         return Identification::bare(
             Verdict::NotDvbS2 {
                 hint: SEVERAL_CARRIERS.into(),
@@ -1175,6 +1506,14 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
     let mut rs = band.symbol_rate_hz;
     id.symbol_rate_source = Some(RateSource::Enbw);
     if let Some((r, _)) = cyclic_symbol_rate(&bb, rate, rs, 0.15) {
+        rs = r;
+        id.symbol_rate_source = Some(RateSource::Cyclic);
+    }
+    // A carrier of square pulses (Inmarsat-C) has lines at every multiple
+    // of its rate, the third often the strongest, and its sidelobes widen
+    // the band the first guess came from: find the comb's fundamental.
+    let least = 0.5 * half_power_width(&db, rate, band.floor_db, band.symbol_rate_hz);
+    if let Some(r) = comb_fundamental(&bb, rate, band.symbol_rate_hz, rs, least) {
         rs = r;
         id.symbol_rate_source = Some(RateSource::Cyclic);
     }
@@ -1293,9 +1632,50 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
         lock = lock_carrier(&sym, cst, cfo.map(|hz| hz / rs), None);
         id.set_lock(&lock, rs);
     }
-    // Named by its framing (DVB-S2 or BGAN): the checks below are for
+    // 7c. An Inmarsat-C (STD-C) TDM: BPSK at 1200 Bd whose rows of 162
+    //     symbols start with two equal symbols that spell the 64-bit unique
+    //     word, either sign. Locked as BPSK here whatever the guess (its
+    //     square pulses' envelope reads QPSK or "modulated" at times), and
+    //     found, the UW outranks the PLHEADER-like and code verdicts below.
+    let stdc = (!is_s2
+        && bgan.is_none()
+        && (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE)
+        .then(|| {
+            let b = if cst == ConstellationGuess::Bpsk {
+                None
+            } else {
+                Some(lock_carrier(
+                    &sym,
+                    ConstellationGuess::Bpsk,
+                    cfo.map(|hz| hz / rs),
+                    None,
+                ))
+            };
+            let l = b.as_ref().unwrap_or(&lock);
+            let (re, im) = l
+                .symbols
+                .iter()
+                .fold((0.0, 0.0), |(a, b), s| (a + s.re * s.re, b + s.im * s.im));
+            let soft: Vec<f32> = l
+                .symbols
+                .iter()
+                .map(|s| if re >= im { s.re } else { s.im })
+                .collect();
+            decsat_stdc::find_rows(&soft).map(|m| (m, b))
+        })
+        .flatten();
+    let stdc = stdc.map(|(m, b)| {
+        if let Some(b) = b {
+            lock = b;
+            id.set_lock(&lock, rs);
+        }
+        cst = ConstellationGuess::Bpsk;
+        id.constellation = Some(cst);
+        m
+    });
+    // Named by its framing (DVB-S2, BGAN or STD-C): the checks below are for
     // other carriers.
-    let framed = is_s2 || bgan.is_some();
+    let framed = is_s2 || bgan.is_some() || stdc.is_some();
 
     // 8. Not DVB-S2: the unique word of an Intelsat TPC 2964 carrier, every
     //    2964 bits, or a Comtech TPC 7/8 one, every 16 320, is quick to look
@@ -1454,6 +1834,12 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
                     "16QAM, Inmarsat BGAN forward (F80T4.5X-8B: unique word every 12 096 \
                      symbols, level {}) — the BGAN decoder reads it",
                     bgan.map_or("?", |b| b.uw_level)
+                ),
+                _ if stdc.is_some() => format!(
+                    "BPSK, Inmarsat-C (STD-C) TDM, the STD-C decoder reads it (unique \
+                     word: {} of {} rows' changes)",
+                    stdc.map_or(0, |m| m.rows),
+                    stdc.map_or(0, |m| m.of)
                 ),
                 // A found UW beats PLHEADER-like chance hits in its data.
                 ConstellationGuess::Qam16 if cdm8 => "16QAM, Comtech 16QAM frame (52-symbol unique word every 2092 symbols) — framed and counted; its bit labels and code are not known, so no data comes out"
@@ -2346,6 +2732,113 @@ mod tests {
         if let Verdict::NotDvbS2 { hint } = &id.verdict {
             assert!(!names_bgan(hint), "{hint}");
         }
+    }
+
+    /// Inmarsat-C as on air: 1200 Bd BPSK of square pulses (`uw` true:
+    /// two frames of STD-C, unique word and all; false: as many random
+    /// symbols), 8 samples a symbol, 300 Hz off, at an Es/N0 of
+    /// `esn0_db`, through a 4.5 kHz VFO (a brick wall: the envelope lines
+    /// that give the rate away come of that band limit). Returns (IQ,
+    /// rate).
+    fn stdc_signal(uw: bool, esn0_db: f64, seed: u64) -> (Vec<Iq>, f64) {
+        use decsat_stdc::frame::{FRAME_BYTES, FRAME_SYMBOLS, SCRAMBLING, encode};
+        let mut nz = Noise(seed);
+        let syms: Vec<f32> = if uw {
+            (0..2)
+                .flat_map(|_| {
+                    let mut b = [0u8; FRAME_BYTES];
+                    b.iter_mut().for_each(|x| *x = (nz.uniform() * 256.0) as u8);
+                    // The encoder ends at zero, as on air.
+                    b[FRAME_BYTES - 1] = if SCRAMBLING[FRAME_BYTES / 4 - 1] == 1 {
+                        0xFF
+                    } else {
+                        0
+                    };
+                    encode(&b)
+                })
+                .collect()
+        } else {
+            (0..2 * FRAME_SYMBOLS)
+                .map(|_| if nz.uniform() < 0.5 { 1.0 } else { -1.0 })
+                .collect()
+        };
+        let sps = 8;
+        let rate = sps as f64 * decsat_stdc::SYMBOL_RATE;
+        let w = std::f64::consts::TAU * 300.0 / rate;
+        // Es = 1 over `sps` samples; the noise is over the whole rate.
+        let sigma = (sps as f32 * 10f32.powf(-esn0_db as f32 / 10.0)).sqrt();
+        let mut x: Vec<Iq> = syms
+            .iter()
+            .flat_map(|&s| std::iter::repeat_n(s, sps))
+            .enumerate()
+            .map(|(k, s)| Iq::from_polar(s, (w * k as f64) as f32) + nz.gauss() * sigma)
+            .collect();
+        let n = x.len();
+        let mut planner = rustfft::FftPlanner::new();
+        planner.plan_fft_forward(n).process(&mut x);
+        for (k, v) in x.iter_mut().enumerate() {
+            let f = if k <= n / 2 { k } else { n - k } as f64 * rate / n as f64;
+            *v = if f <= 2250.0 {
+                *v / n as f32
+            } else {
+                Iq::new(0.0, 0.0)
+            };
+        }
+        planner.plan_fft_inverse(n).process(&mut x);
+        (x, rate)
+    }
+
+    /// An Inmarsat-C TDM is named by its unique word, at 1200 Bd (its
+    /// square pulses' envelope lines put the cyclic estimate on a multiple),
+    /// at the Es/N0 of the weak LES TDMs seen live.
+    #[test]
+    fn names_an_inmarsat_c_tdm() {
+        let (x, rate) = stdc_signal(true, 7.0, 31);
+        let id = identify(&x, rate);
+        match &id.verdict {
+            Verdict::NotDvbS2 { hint } => {
+                assert!(names_stdc(hint), "{}", id.summary());
+                assert!(!names_bgan(hint) && !names_tpc(hint), "{hint}");
+            }
+            v => panic!("expected not-DVB-S2, got {v:?}"),
+        }
+        assert_eq!(id.constellation, Some(ConstellationGuess::Bpsk));
+        let rs = id.symbol_rate.expect("symbol rate");
+        assert!((rs / 1200.0 - 1.0).abs() < 0.005, "{rs}");
+    }
+
+    /// BPSK of square pulses at 1200 Bd without the unique word is not
+    /// called Inmarsat-C, though its rate is found the same way.
+    #[test]
+    fn stdc_rate_alone_is_not_stdc() {
+        let (x, rate) = stdc_signal(false, 15.0, 32);
+        let id = identify(&x, rate);
+        if let Verdict::NotDvbS2 { hint } = &id.verdict {
+            assert!(!names_stdc(hint), "{hint}");
+        }
+        let rs = id.symbol_rate.expect("symbol rate");
+        assert!((rs / 1200.0 - 1.0).abs() < 0.005, "{rs}");
+    }
+
+    /// The comb of square pulses' envelope lines puts a rate read at its
+    /// third multiple back on the fundamental; an RRC carrier's single line
+    /// is left alone.
+    #[test]
+    fn comb_fundamental_of_square_pulses() {
+        let (x, rate) = stdc_signal(false, 15.0, 33);
+        let mut bb = x.clone();
+        mix_down(&mut bb, rate, 300.0);
+        let r = comb_fundamental(&bb, rate, 3600.0, 3600.0, 500.0).expect("a comb");
+        assert!((r / 1200.0 - 1.0).abs() < 0.003, "{r}");
+
+        let mut nz = Noise(34);
+        let syms: Vec<Iq> = (0..20_000)
+            .map(|_| Iq::new(if nz.uniform() < 0.5 { 1.0 } else { -1.0 }, 0.0))
+            .collect();
+        let mut sh = Shaper::new(8, 0.35, 16);
+        let mut y = Vec::new();
+        sh.process(&syms, &mut y);
+        assert_eq!(comb_fundamental(&y, 9600.0, 1200.0, 1200.0, 500.0), None);
     }
 
     /// The Intelsat 19 DAMA network: an outbound named by its sync word

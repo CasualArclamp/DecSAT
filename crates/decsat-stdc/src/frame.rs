@@ -594,6 +594,119 @@ pub fn encode(bytes: &[u8; FRAME_BYTES]) -> Vec<f32> {
     sym
 }
 
+/// Rows [`find_rows`] needs: 24, 3.2 s. Fewer cannot tell: at the offsets
+/// with most equal pairs in 13 rows of random data a third of the changes
+/// come right by chance, and 10 of 13 passed.
+pub const MIN_ROWS: usize = 24;
+/// The most rows [`find_rows`] compares at once: long enough that chance
+/// cannot pass, short enough that a symbol slipped in a long listen still
+/// leaves a window clear of it.
+const ROW_WINDOW: usize = 32;
+/// Of a window's changes from row to row, the share that must be the
+/// unique word's. Chance gives about a quarter of them at the offsets
+/// tried: 18 of 23 by chance, over all the offsets, phases and windows, is
+/// under 1e-3 at 24 rows (where an offset of random data is rarely 70 %
+/// equal) and far less beyond; a 5 dB TDM's rows are right 98 % of the time, a 180° slip costs
+/// one.
+const ROW_MATCH: f64 = 0.75;
+/// The least share of rows with their first two symbols equal at an offset
+/// [`find_rows`] tries (random data has a half).
+const ROW_EQUAL: f64 = 0.7;
+
+/// The unique word found in a short stretch of symbols, as Identify looks
+/// for it: too short for [`sync_at`]'s whole frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowMatch {
+    /// Where the rows start, in symbols from the start of the stretch, or
+    /// of the piece of a long one where it was found (0..162).
+    pub offset: usize,
+    /// Changes from row to row that were the unique word's, of `of`.
+    pub rows: usize,
+    pub of: usize,
+}
+
+/// Look for the unique word row by row in `soft` (1200 Bd soft symbols,
+/// either polarity, with 180° slips in it).
+///
+/// Every offset in the row where [`ROW_EQUAL`] of the rows have their
+/// first two symbols equal is tried: not only the most equal, for columns
+/// of fill are equal too (LES 112 had dozens, 427 rows of 427). At each, a
+/// row's bit is compared with the row before's — the unique word's
+/// changes, so neither polarity nor a slip between matters, and a column
+/// of fill (no changes) does not pass — over windows
+/// of up to [`ROW_WINDOW`] rows at every phase of the word. Some when a
+/// window of [`MIN_ROWS`] or more has [`ROW_MATCH`] of its changes right.
+///
+/// A long stretch is searched a frame's length at a time, half a frame
+/// apart: a symbol slipped in a fade moves the word to another offset, and
+/// neither offset then has its rows equal over the whole of it (LES 112
+/// over a minute of a recording that fades twice). The offset given is
+/// then from that piece's start.
+pub fn find_rows(soft: &[f32]) -> Option<RowMatch> {
+    let piece = FRAME_SYMBOLS + 2;
+    if soft.len() <= piece + FRAME_SYMBOLS / 2 {
+        return find_rows_in(soft);
+    }
+    (0..soft.len() - piece)
+        .step_by(FRAME_SYMBOLS / 2)
+        .chain(std::iter::once(soft.len() - piece))
+        .filter_map(|a| find_rows_in(&soft[a..a + piece]))
+        .max_by(|a, b| (a.rows * b.of).cmp(&(b.rows * a.of)))
+}
+
+fn find_rows_in(soft: &[f32]) -> Option<RowMatch> {
+    let n = soft.len().saturating_sub(2) / ROW_SYMBOLS;
+    if n < MIN_ROWS {
+        return None;
+    }
+    let row_bits = |o: usize| -> Vec<Option<u8>> {
+        (0..n)
+            .map(|k| o + k * ROW_SYMBOLS)
+            .take_while(|&p| p + 1 < soft.len())
+            .map(|p| {
+                let (a, b) = (bit(soft[p]), bit(soft[p + 1]));
+                (a == b).then_some(a)
+            })
+            .collect()
+    };
+    let uw_change = |r: usize| UNIQUE_WORD[r % ROWS] ^ UNIQUE_WORD[(r + ROWS - 1) % ROWS];
+    let mut best: Option<RowMatch> = None;
+    for o in 0..ROW_SYMBOLS {
+        let bits = row_bits(o);
+        let w = bits.len().min(ROW_WINDOW);
+        if w < MIN_ROWS || (bits.iter().flatten().count() as f64) < ROW_EQUAL * bits.len() as f64 {
+            continue;
+        }
+        // Change k is from row k − 1 to row k (k ≥ 1).
+        let change: Vec<Option<u8>> = (1..bits.len())
+            .map(|k| Some(bits[k]? ^ bits[k - 1]?))
+            .collect();
+        for r0 in 0..ROWS {
+            let hit: Vec<usize> = change
+                .iter()
+                .enumerate()
+                .map(|(i, c)| usize::from(*c == Some(uw_change(r0 + i + 1))))
+                .collect();
+            let mut sum: usize = hit[..w - 1].iter().sum();
+            let mut most = sum;
+            for i in w - 1..hit.len() {
+                sum = sum + hit[i] - hit[i + 1 - w];
+                most = most.max(sum);
+            }
+            if most as f64 >= ROW_MATCH * (w - 1) as f64
+                && best.is_none_or(|b| most * b.of > b.rows * (w - 1))
+            {
+                best = Some(RowMatch {
+                    offset: o,
+                    rows: most,
+                    of: w - 1,
+                });
+            }
+        }
+    }
+    best
+}
+
 /// Frames taken out of a stream of soft symbols.
 ///
 /// Searching, every position is tried. Once a frame is found the next is
@@ -989,6 +1102,64 @@ mod tests {
             d.last_miss.as_ref().unwrap().start,
             2 * FRAME_SYMBOLS as u64
         );
+    }
+
+    #[test]
+    fn rows_found_in_four_seconds() {
+        // 4 s across two frames, at an offset in the row, noisy (Es/N0
+        // 5 dB) and turned over: found, at that offset.
+        let mut sym = encode(&payload(31));
+        sym.extend(encode(&payload(32)));
+        let mut r = Rng(5);
+        let sigma = (0.5 / 10f32.powf(0.5)).sqrt();
+        let from = 40 * ROW_SYMBOLS + 57;
+        let cut: Vec<f32> = sym[from..from + 4800]
+            .iter()
+            .map(|s| -s + sigma * r.gauss())
+            .collect();
+        let m = find_rows(&cut).expect("rows");
+        assert_eq!(m.offset, ROW_SYMBOLS - 57);
+        assert!(m.rows >= 24, "{m:?}");
+        // With 180° slips in it: still found.
+        let mut slipped = cut.clone();
+        for at in [900, 2000, 3500] {
+            slipped[at..].iter_mut().for_each(|s| *s = -*s);
+        }
+        assert!(find_rows(&slipped).is_some());
+        // 2 s is too short to tell.
+        assert_eq!(find_rows(&cut[..2400]), None);
+        // A minute with a symbol lost in the middle: found either side.
+        let mut long: Vec<f32> = (0..7).flat_map(|k| encode(&payload(40 + k))).collect();
+        long.remove(30_000);
+        let long: Vec<f32> = long.iter().map(|s| s + sigma * r.gauss()).collect();
+        assert!(
+            find_rows(&long).is_some_and(|m| m.rows >= 28),
+            "{:?}",
+            find_rows(&long)
+        );
+    }
+
+    #[test]
+    fn no_rows_in_noise_or_other_bpsk() {
+        let mut r = Rng(17);
+        for _ in 0..20 {
+            let noise: Vec<f32> = (0..4800).map(|_| r.gauss()).collect();
+            assert_eq!(find_rows(&noise), None);
+            let data: Vec<f32> = (0..4800)
+                .map(|_| if r.next() & 1 == 0 { 1.0 } else { -1.0 })
+                .collect();
+            assert_eq!(find_rows(&data), None);
+            // Data with columns of fill in it, turned over by a slip: not
+            // taken for the unique word's.
+            let mut fill = data.clone();
+            for k in 0..29 {
+                let v = if k < 15 { 1.0 } else { -1.0 };
+                for c in [40, 41, 90, 91, 92] {
+                    fill[k * ROW_SYMBOLS + c] = v;
+                }
+            }
+            assert_eq!(find_rows(&fill), None);
+        }
     }
 
     #[test]

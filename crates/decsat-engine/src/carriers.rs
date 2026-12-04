@@ -45,14 +45,35 @@ impl Carrier {
     /// does the rest, so more only lets neighbours in).
     pub fn suggested_vfo_bandwidth(&self) -> f64 {
         if self.rough {
-            return self.bandwidth_hz * 1.1;
+            // A slow one too may be a weak Inmarsat-C TDM, its top rough
+            // with noise (LES TDM at 11 dB, 1.2 kHz wide: in a 1.4 kHz VFO
+            // "more than one carrier", in 4–6 kHz named).
+            return self.square_pulse_floor(self.bandwidth_hz * 1.1);
         }
         if self.narrow {
             // Unresolved at this FFT size: its symbol-rate estimate means
             // little, so leave generous room (callers add a floor in bins).
             return self.bandwidth_hz * 2.0;
         }
-        (self.bandwidth_hz * 1.12).max(self.symbol_rate_hz * 1.3)
+        self.square_pulse_floor((self.bandwidth_hz * 1.12).max(self.symbol_rate_hz * 1.3))
+    }
+
+    /// `w`, for a slow carrier at least [`SQUARE_PULSE_VFO`] times its rate
+    /// but no more than [`SQUARE_PULSE_EXTRA_HZ`] over its width. A slow
+    /// carrier may be of square pulses (Inmarsat-C): its sidelobes and the
+    /// |x|² lines at 2 and 3 times its rate, which Identify needs to find
+    /// that rate, reach to ±1.75 rates. A weak one is listed as its main
+    /// lobe alone (1.2–1.7 kHz); a strong one with its sidelobes (4.4 kHz)
+    /// but a rate read off its skirts (to 3.6 kS/s): 3.5 times that reached
+    /// into the next TDM, 10 kHz off.
+    fn square_pulse_floor(&self, w: f64) -> f64 {
+        if self.symbol_rate_hz <= SLOW_RATE {
+            let floor = (SQUARE_PULSE_VFO * self.symbol_rate_hz)
+                .min(self.bandwidth_hz + SQUARE_PULSE_EXTRA_HZ);
+            w.max(floor)
+        } else {
+            w
+        }
     }
 
     /// `want` narrowed so a VFO centred on this carrier stops short of every
@@ -77,6 +98,16 @@ impl Carrier {
         !self.narrow && !self.rough
     }
 }
+
+/// Carriers up to this symbol rate (by the list's estimate), Hz, get a VFO
+/// of at least [`SQUARE_PULSE_VFO`] times it.
+const SLOW_RATE: f64 = 10_000.0;
+/// The VFO for a slow carrier, in symbol rates: in a 1.9 kHz VFO a 1200 Bd
+/// LES TDM at Es/N0 5 dB was "more than one carrier", at 2.5 kHz 2.3 kS/s,
+/// at 4 kHz 1.2 kS/s.
+const SQUARE_PULSE_VFO: f64 = 3.5;
+/// The most [`SQUARE_PULSE_VFO`] adds to a slow carrier's listed width, Hz.
+const SQUARE_PULSE_EXTRA_HZ: f64 = 3000.0;
 
 /// Bins either side of DC treated as the receiver's own DC spur (the HackRF has
 /// a strong one) when nothing wider surrounds them.
@@ -251,6 +282,8 @@ pub fn detect_carriers(spectrum_db: &[f32], rate: f64, min_snr_db: f32) -> Vec<C
         return Vec::new();
     }
     let bin_hz = rate / full as f64;
+    let filled = fill_dc_notch(spectrum_db);
+    let spectrum_db = &filled[..];
     let (lo, hi) = passband(spectrum_db);
     let s = &spectrum_db[lo..=hi];
     let n = s.len();
@@ -422,7 +455,102 @@ pub fn detect_carriers(spectrum_db: &[f32], rate: f64, min_snr_db: f32) -> Vec<C
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
     }
+    absorb_sidelobes(&mut out);
     out
+}
+
+/// How much lower than both its sides the receiver's DC must be to be
+/// taken for a notch, dB.
+const DC_NOTCH_DB: f32 = 3.0;
+
+/// `spectrum_db` with a notch at the receiver's DC filled in: where the
+/// lowest bin within [`DC_GUARD_BINS`] of the middle is [`DC_NOTCH_DB`]
+/// below the bins just outside on both sides, the bins between are raised
+/// to the straight line joining those. A recorder's DC removal (gqrx's: 11 dB deep, ±40 Hz)
+/// cut the LES TDM tuned onto DC in two, each half "more than one
+/// carrier".
+fn fill_dc_notch(spectrum_db: &[f32]) -> Vec<f32> {
+    let mut s = spectrum_db.to_vec();
+    let dc = s.len() / 2;
+    let (l, r) = (dc - DC_GUARD_BINS - 1, dc + DC_GUARD_BINS + 1);
+    if r >= s.len() {
+        return s;
+    }
+    let (sl, sr) = (s[l], s[r]);
+    let deepest = s[l + 1..r].iter().copied().fold(f32::INFINITY, f32::min);
+    if deepest < sl.min(sr) - DC_NOTCH_DB {
+        for (j, v) in s[l + 1..r].iter_mut().enumerate() {
+            let t = (j + 1) as f32 / (r - l) as f32;
+            *v = v.max(sl + t * (sr - sl));
+        }
+    }
+    s
+}
+
+/// Passes of [`absorb_sidelobes`]: the first, second and third sidelobes
+/// (a strong carrier's show: the NCS at 24 dB had its second and third
+/// listed, 15–17 dB down, 3 and 4 kHz out).
+const SIDELOBE_PASSES: usize = 3;
+/// A sidelobe is at least this much weaker than its carrier, dB. Square
+/// pulses' first sidelobes are 13.3 dB down (12 dB measured on Inmarsat-C).
+const SIDELOBE_DOWN_DB: f32 = 8.0;
+/// And at most this share of its carrier's width (in theory half; LES 112's
+/// upper sidelobe measured 1.2 kHz against a 2.0 kHz main lobe).
+const SIDELOBE_WIDTH: f64 = 0.75;
+
+/// Take the sidelobes of carriers of square pulses into their carriers.
+///
+/// Unshaped BPSK (Inmarsat-C's 1200 Bd TDMs) has a sinc² spectrum: a main
+/// lobe to ±1 symbol rate, then nulls, then sidelobes 13 dB down at ±1.43.
+/// The detector sees each first sidelobe as a narrow carrier of its own
+/// beside the main lobe, or, where the null fills in, takes it into the
+/// main lobe's width on one side only. A weak narrow neighbour whose
+/// centre is within the strong carrier's width of its centre, or within
+/// its own width of the band's edge, is taken in (a TDM's main lobe
+/// measured 2.0 kHz, its sidelobes 1.8 kHz out):
+/// the carrier keeps its centre, and its width grows, the same either
+/// side, to cover the sidelobe.
+fn absorb_sidelobes(carriers: &mut Vec<Carrier>) {
+    let mut gone = vec![false; carriers.len()];
+    for pass in 0..SIDELOBE_PASSES {
+        for i in 0..carriers.len() {
+            let c = carriers[i];
+            if c.narrow || gone[i] {
+                continue;
+            }
+            // The first sidelobes as said; each later order 3 dB further
+            // down (sinc²: −13.3, −17.8, −20.8 dB) and up to 0.3 of the
+            // carrier's width (grown by then) beyond its edge.
+            let down = SIDELOBE_DOWN_DB + 3.0 * pass as f32;
+            let reach_limit = |o: &Carrier| {
+                if pass == 0 {
+                    (c.bandwidth_hz / 2.0 + o.bandwidth_hz).max(c.bandwidth_hz)
+                } else {
+                    c.bandwidth_hz / 2.0 + o.bandwidth_hz.max(0.3 * c.bandwidth_hz)
+                }
+            };
+            let mut reach = c.bandwidth_hz / 2.0;
+            for (j, o) in carriers.iter().enumerate() {
+                let d = (o.center_hz - c.center_hz).abs();
+                if j == i
+                    || gone[j]
+                    || o.snr_db > c.snr_db - down
+                    || o.bandwidth_hz > SIDELOBE_WIDTH * c.bandwidth_hz
+                    || d > reach_limit(o)
+                {
+                    continue;
+                }
+                gone[j] = true;
+                reach = reach.max(d + o.bandwidth_hz / 2.0);
+            }
+            carriers[i].bandwidth_hz = 2.0 * reach;
+        }
+    }
+    let mut k = 0;
+    carriers.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
 }
 
 /// The narrowest window of `excess` (linear power above the floor, a bin
@@ -547,6 +675,75 @@ pub fn resolve_narrow(carriers: &mut [Carrier], fine_db: &[f32], rate: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lump(center_hz: f64, bandwidth_hz: f64, snr_db: f32) -> Carrier {
+        Carrier {
+            center_hz,
+            bandwidth_hz,
+            symbol_rate_hz: bandwidth_hz,
+            snr_db,
+            narrow: false,
+            rough: false,
+        }
+    }
+
+    #[test]
+    fn a_notch_at_dc_is_filled() {
+        // A carrier across DC with the recorder's notch in it: one carrier.
+        let mut s = vec![-40.0f32; 4096];
+        s[2048 - 50..2048 + 50].fill(-18.0);
+        s[2048 - 2..=2048 + 2].fill(-30.0);
+        let c = detect_carriers(&s, 78_125.0, 6.0);
+        assert_eq!(c.len(), 1, "{c:?}");
+        // No notch: untouched.
+        let mut t = vec![-40.0f32; 4096];
+        t[100..200].fill(-18.0);
+        assert_eq!(fill_dc_notch(&t), t);
+    }
+
+    #[test]
+    fn sidelobes_of_square_pulses_join_their_carrier() {
+        // As on the 625 kS/s LES recording: TDMs at 19–20 dB, sidelobes
+        // 1.8 kHz either side at 7 dB; one TDM's other sidelobe already in
+        // its width; a real weak carrier 10 kHz away stays.
+        let mut c = vec![
+            lump(94_300.0, 900.0, 7.4),
+            lump(96_000.0, 2000.0, 19.2),
+            lump(97_700.0, 900.0, 7.7),
+            lump(114_200.0, 900.0, 7.5),
+            lump(116_000.0, 3100.0, 20.0),
+            lump(126_100.0, 1500.0, 6.9),
+        ];
+        absorb_sidelobes(&mut c);
+        let centres: Vec<f64> = c.iter().map(|c| c.center_hz).collect();
+        assert_eq!(centres, [96_000.0, 116_000.0, 126_100.0]);
+        assert!(
+            (c[0].bandwidth_hz - 2.0 * (1700.0 + 450.0)).abs() < 1.0,
+            "{:?}",
+            c[0]
+        );
+        assert!(
+            (c[1].bandwidth_hz - 2.0 * (1800.0 + 450.0)).abs() < 1.0,
+            "{:?}",
+            c[1]
+        );
+        // A strong carrier's second and third sidelobes too (the NCS).
+        let mut c = vec![
+            lump(-3200.0, 200.0, 7.2),
+            lump(-2200.0, 600.0, 8.2),
+            lump(900.0, 4300.0, 23.8),
+            lump(3800.0, 600.0, 8.5),
+            lump(5000.0, 400.0, 6.6),
+            lump(13_800.0, 100.0, 10.7),
+        ];
+        absorb_sidelobes(&mut c);
+        let centres: Vec<f64> = c.iter().map(|c| c.center_hz).collect();
+        assert_eq!(centres, [900.0, 13_800.0]);
+        // Two carriers of a level side by side are both kept.
+        let mut c = vec![lump(0.0, 2000.0, 15.0), lump(1800.0, 900.0, 12.0)];
+        absorb_sidelobes(&mut c);
+        assert_eq!(c.len(), 2);
+    }
 
     /// A spectrum with raised-cosine carriers `(centre Hz, Rs, alpha, level dB)`
     /// over a flat floor, plus a DC spur.
@@ -847,6 +1044,28 @@ mod tests {
         // Room for the skirts, not much more.
         let bw = c.suggested_vfo_bandwidth();
         assert!((1.25e6..=1.4e6).contains(&bw), "{bw}");
+    }
+
+    #[test]
+    fn a_slow_carrier_gets_room_for_square_pulses() {
+        let c = |bandwidth_hz: f64, symbol_rate_hz: f64, rough: bool| Carrier {
+            center_hz: 0.0,
+            bandwidth_hz,
+            symbol_rate_hz,
+            snr_db: 10.0,
+            narrow: false,
+            rough,
+        };
+        // A weak TDM, its main lobe alone listed (noisy-topped or not):
+        // 3.5 rates.
+        for rough in [false, true] {
+            let bw = c(1400.0, 1200.0, rough).suggested_vfo_bandwidth();
+            assert!((4100.0..=4300.0).contains(&bw), "{bw}");
+        }
+        // A strong one, sidelobes and all, its rate read high: not 3.5
+        // times that, which reached the next TDM.
+        let bw = c(4400.0, 3600.0, false).suggested_vfo_bandwidth();
+        assert!(bw <= 7400.0, "{bw}");
     }
 
     #[test]

@@ -2065,7 +2065,13 @@ impl Worker {
                 buf.extend_from_slice(&self.bb);
                 if buf.len() >= *target {
                     let id = identify_in(buf, out_rate, Some(self.settings.bandwidth_hz));
-                    let is_s2 = matches!(id.verdict, Verdict::DvbS2(_));
+                    // DVB-S2, or an Inmarsat-C TDM by its unique word: sure
+                    // already, no longer listen needed.
+                    let is_s2 = match &id.verdict {
+                        Verdict::DvbS2(_) => true,
+                        Verdict::NotDvbS2 { hint } => crate::names_stdc(hint),
+                        _ => false,
+                    };
                     let needed = id.symbol_rate.map(|rs| enough_frames(out_rate, rs));
                     match needed {
                         // Not DVB-S2, but the listen was too short to see two

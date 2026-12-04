@@ -140,12 +140,13 @@ enum Command {
         #[arg(long, default_value_t = 30.0)]
         timeout: f64,
         /// Then decode: run each identified carrier's decoder (TPC 2964,
-        /// FastLink, DVB-S2, DVB-S, Viterbi, IS-19, beacon, TDMA, BGAN) over
-        /// the whole capture and report what each one found.
+        /// FastLink, DVB-S2, DVB-S, Viterbi, IS-19, beacon, TDMA, BGAN,
+        /// Inmarsat-C) over the whole capture and report what each one
+        /// found.
         #[arg(long)]
         decode: bool,
         /// With --decode: run only these decoders (comma-separated or
-        /// repeated, named as for `decode --decoder`: bgan, ip, dvbs, tpc,
+        /// repeated, named as for `decode --decoder`: bgan, stdc, ip, dvbs, tpc,
         /// fastlink, viterbi, is19, beacon, tdma …). Every carrier is still
         /// listed and identified.
         #[arg(long, value_delimiter = ',', requires = "decode")]
@@ -665,7 +666,14 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
             );
         }
     }
-    let carriers = front.carriers;
+    // The list a few times over: a weak carrier near the threshold (an
+    // Inmarsat-C TDM at 7 dB) is in some lists and not others.
+    let mut takes = vec![front.carriers];
+    for _ in 1..CARRIER_TAKES {
+        std::thread::sleep(Duration::from_millis(500));
+        takes.push(eng.front().carriers);
+    }
+    let carriers = carriers_seen_twice(&takes);
     if carriers.is_empty() {
         println!("no carriers found");
         return Ok(());
@@ -697,10 +705,18 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
 
     println!("\nidentifying…");
     let mut found = vec![None; ids.len()];
+    let t_id = Instant::now();
     while found.iter().any(Option::is_none) && t0.elapsed().as_secs_f64() < timeout {
         for (i, &id) in ids.iter().enumerate() {
+            // A provisional answer (too short a listen) is taken only after
+            // a while, as the GUI's survey does: the file is read faster
+            // than real time, so the longer listen usually comes first. A
+            // slow carrier's first 2 s can miss what the longer listen sees
+            // (a weak Inmarsat-C TDM's rate).
             if found[i].is_none()
-                && let Some(ident) = eng.vfo_status(id).and_then(|s| s.identification)
+                && let Some(st) = eng.vfo_status(id)
+                && (!st.provisional || t_id.elapsed() > SCAN_PROVISIONAL)
+                && let Some(ident) = st.identification
             {
                 println!("  #{i}  {}", ident.summary());
                 found[i] = Some(ident);
@@ -731,6 +747,7 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
         },
     );
     let mut runs = Vec::new();
+    let mut stdc_centres: Vec<f64> = Vec::new();
     for (i, (c, ident)) in carriers.iter().zip(&found).enumerate() {
         let Some(ident) = ident else { continue };
         let bw = if c.narrow {
@@ -743,16 +760,22 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
             Some(b) => bw.max(2.3 * b.reach_hz),
             None => bw,
         };
+        let centre = c.center_hz + ident.center_offset_hz;
         for kind in only_these(decoders_for(ident), only) {
+            // One STD-C decoder a carrier: a second name for it is skipped.
+            if kind == decsat_engine::DecoderKind::Stdc
+                && stdc_centres
+                    .iter()
+                    .any(|&f: &f64| (f - centre).abs() < STDC_SAME_CARRIER_HZ)
+            {
+                println!("#{i}: the same Inmarsat-C carrier as one above — not decoded twice");
+                continue;
+            }
+            if kind == decsat_engine::DecoderKind::Stdc {
+                stdc_centres.push(centre);
+            }
             // Centred on the carrier as Identify measured it.
-            let s = scan_vfo(
-                format!("#{i}"),
-                c.center_hz + ident.center_offset_hz,
-                bw,
-                kind,
-                ident.symbol_rate,
-                out,
-            );
+            let s = scan_vfo(format!("#{i}"), centre, bw, kind, ident.symbol_rate, out);
             runs.push((i, kind, eng.add_vfo(s)));
         }
     }
@@ -847,6 +870,66 @@ fn tuning_in_name(file: &std::path::Path) -> Option<f64> {
         .map(|mhz| mhz * 1e6)
 }
 
+/// The least width of a `scan --decode` STD-C VFO, Hz: the main lobe and
+/// first sidelobes of its square pulses (as the live tests used).
+const STDC_VFO_BW: f64 = 4000.0;
+
+/// Two STD-C carriers named closer than this, Hz, are one (a sidelobe
+/// listed apart finds its carrier's unique word too).
+const STDC_SAME_CARRIER_HZ: f64 = 1500.0;
+
+/// Carrier lists `scan` takes, half a second apart.
+const CARRIER_TAKES: usize = 5;
+
+/// The carriers in at least two of `takes`, each as in the take where it
+/// stood highest, in frequency order. The same carrier in two takes: the
+/// centres within half the wider one's width (or 500 Hz).
+fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engine::Carrier> {
+    let same = |a: &decsat_engine::Carrier, b: &decsat_engine::Carrier| {
+        (a.center_hz - b.center_hz).abs() <= (a.bandwidth_hz.max(b.bandwidth_hz) / 2.0).max(500.0)
+    };
+    let mut out: Vec<(decsat_engine::Carrier, usize)> = Vec::new();
+    for take in takes {
+        for c in take {
+            match out.iter_mut().find(|(o, _)| same(o, c)) {
+                Some((o, n)) => {
+                    *n += 1;
+                    if c.snr_db > o.snr_db {
+                        *o = *c;
+                    }
+                }
+                None => out.push((*c, 1)),
+            }
+        }
+    }
+    // Entries that drew together as the strongest takes replaced them are
+    // one carrier: kept twice, each VFO would be narrowed to miss the other
+    // and find "more than one carrier" (LES TDM at +20.2 kHz).
+    let mut merged: Vec<(decsat_engine::Carrier, usize)> = Vec::new();
+    for (c, n) in out {
+        match merged.iter_mut().find(|(o, _)| same(o, &c)) {
+            Some((o, m)) => {
+                *m += n;
+                if c.snr_db > o.snr_db {
+                    *o = c;
+                }
+            }
+            None => merged.push((c, n)),
+        }
+    }
+    let mut kept: Vec<_> = merged
+        .into_iter()
+        .filter(|&(_, n)| n >= 2.min(takes.len()))
+        .map(|(c, _)| c)
+        .collect();
+    kept.sort_by(|a, b| a.center_hz.total_cmp(&b.center_hz));
+    kept
+}
+
+/// How long `scan` waits for Identify's longer listen before it takes a
+/// provisional answer.
+const SCAN_PROVISIONAL: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// How often `scan --decode` reports each carrier's progress.
 const SCAN_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -900,6 +983,7 @@ fn scan_vfo(
     use decsat_engine::DecoderKind;
     let bw = match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
+        DecoderKind::Stdc => bw.max(STDC_VFO_BW),
         _ => bw,
     };
     let mut s = decsat_engine::VfoSettings::new(name, offset_hz, bw, kind);
@@ -926,6 +1010,10 @@ fn decoders_for(ident: &decsat_engine::Identification) -> Vec<decsat_engine::Dec
         // An Inmarsat BGAN forward carrier (its bearer's unique word found).
         Verdict::NotDvbS2 { hint } if decsat_engine::names_bgan(hint) => {
             vec![DecoderKind::Bgan]
+        }
+        // An Inmarsat-C TDM (its unique word found).
+        Verdict::NotDvbS2 { hint } if decsat_engine::names_stdc(hint) => {
+            vec![DecoderKind::Stdc]
         }
         // An Intelsat 19 DAMA outbound: its own decoder; a call channel of
         // that network: none (its voice is encrypted).
@@ -1228,6 +1316,39 @@ fn analyse(file: PathBuf, format: Option<SampleFormat>, rate: f64, blocks: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carriers_in_two_takes_are_kept() {
+        let c = |f: f64, db: f32| decsat_engine::Carrier {
+            center_hz: f,
+            bandwidth_hz: 1500.0,
+            symbol_rate_hz: 1200.0,
+            snr_db: db,
+            narrow: false,
+            rough: false,
+        };
+        let takes = vec![
+            vec![c(6000.0, 19.0), c(56_100.0, 6.4)],
+            vec![c(6010.0, 19.5), c(30_000.0, 6.1)],
+            vec![c(5990.0, 19.2), c(56_050.0, 6.9)],
+        ];
+        let kept = carriers_seen_twice(&takes);
+        // The weak carrier seen twice stays, at its best; the one-off goes.
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].snr_db, 19.5);
+        assert_eq!(kept[1].center_hz, 56_050.0);
+        // A carrier first seen apart, then drawn together by a stronger
+        // take between: one carrier, not two.
+        let takes = vec![
+            vec![c(20_000.0, 10.0)],
+            vec![c(20_900.0, 10.0)],
+            vec![c(20_900.0, 10.0)],
+            vec![c(20_400.0, 12.0)],
+        ];
+        let kept = carriers_seen_twice(&takes);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].center_hz, 20_400.0);
+    }
     use decsat_engine::bgan::spec::BGAN_VFO_BW;
     use decsat_engine::{DecoderKind, Verdict, VfoSettings};
 

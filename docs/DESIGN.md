@@ -682,6 +682,44 @@ Inmarsat-C. A synthetic STD-C carrier (from our own encoder, like BGAN's
 `bgan_signal` test) holds the test in CI, with a BPSK carrier at 1200 Bd
 that has no unique word as the case it must not name.
 
+**Done (2026-12-04).** `decsat scan --decode`, three runs on the 625 kS/s
+recording: all 13 TDMs named (not seven: six more at about 7 dB, Es/N0
+5 dB, sit between them), 9 frames each, none missed. The 78 kS/s
+recordings: the NCS, 13 frames; LES 112 and a second TDM 20.2 kHz above
+it (Es/N0 6.6 dB, which the criterion above did not know of), 13 frames
+each. Nothing else is named. What was found:
+
+- **The pulses are square.** The forward TDMs are unshaped BPSK: a sinc²
+  spectrum (nulls at ±1200 Hz, sidelobes 13 and 18 dB down at ±1.8 and
+  ±3 kHz) and, once a VFO band-limits them, a comb of lines in |x|² at
+  1200, 2400, 3600 Hz…, the third often the strongest. The cyclic
+  estimate took the strongest line, hence 3.6 kS/s. `comb_fundamental`
+  (after the cyclic refine) takes the lowest fundamental with a strong
+  comb, checked against 2/3, half and three times the rate; failing one,
+  a weak carrier's comb with the timing loop's error level. Over 2 s a
+  5 dB TDM can still read 3.6; the longer listen gets 1.2.
+- **The split** was gqrx's DC removal: a notch 11 dB deep, ±40 Hz, in the
+  TDM tuned onto DC. `detect_carriers` fills such a notch first.
+- **The sidelobes** are folded into their carrier, in three passes (the
+  first, second and third, each 3 dB further down), so the list has one
+  carrier per TDM. A slow carrier's VFO is at least 3.5 rates wide (no
+  more than 3 kHz over its listed width), for the sidelobes and comb.
+- **Step 7c** (`decsat_stdc::find_rows`) compares each row's unique-word
+  bit with the row before's — no sign to guess, and a 180° slip costs one
+  row — at every offset where 70 % of rows have their first two symbols
+  equal (columns of fill are equal too, so not only the most equal), over
+  windows of up to 32 rows, a frame's length at a time (a symbol slipped
+  in a fade moves the offset). It needs 24 rows, 3/4 of the changes
+  right: in 13 rows random data passed at the most-equal offsets, where
+  a third of the changes come right by chance. 9000 random stretches of
+  3–20 s: none named. So the 2 s first look never names a TDM; the longer
+  listen does (a TDM named is then taken as sure, not provisional).
+- `scan` takes five carrier lists 500 ms apart and keeps carriers seen in
+  two, merged when they drew together, and waits 8 s for the longer
+  listen before it takes a provisional answer. A second STD-C name within
+  1.5 kHz of one is not decoded twice. The report gives frames for now;
+  packets, messages and the LES's name come with steps 4 and 5.
+
 ### Where the code goes (proposed)
 
 - `crates/decsat-stdc`, a new crate like `decsat-bgan`: the frame layer
@@ -691,14 +729,14 @@ that has no unique word as the case it must not name.
 - `crates/decsat-engine/src/stdc.rs`: the demodulator (resample to a few
   samples a symbol, RRC, carrier from the squared signal, timing, soft
   symbols), the unique-word search and the session that feeds the crate.
-- `decsat-stdc::detect_symbols`, called from `decsat-engine::identify` as
+- `decsat_stdc::find_rows`, called from `decsat-engine::identify` as
   step 7c; `names_stdc` and the `decoders_for` entry in `decsat-cli`.
 - The GUI card, CLI flag and remote messages as for GMR-2+.
 
 ### Test data
 
 - GQRX recordings in cf32: `gqrx_20261111_184814_1539500000_625000_fc.raw`
-  (seven LES TDMs, 89 s), `gqrx_20261113_160852_1539505800_78125_fc.raw`
+  (13 LES TDMs, seven strong, 89 s), `gqrx_20261113_160852_1539505800_78125_fc.raw`
   (LES 112) and `gqrx_20261113_160032_1541450000_78125_fc.raw` (the NCS).
   They are kept outside the repository.
 - SatDump's JSON from the same carriers, as a check for the packet layer:
@@ -746,7 +784,7 @@ that has no unique word as the case it must not name.
    `crates/decsat-stdc/examples/stdc_symbols.rs` shows a symbol file's
    frames row by row (shift, polarity, errors).
 3. Detection: the narrow-carrier rate fix, Identify's step 7c and
-   `decsat scan --decode` (see *Detection* for when it is done).
+   `decsat scan --decode`. **Done** (see *Detection*).
 4. Packets, signalling in words, the card and Record.
 5. Messages and EGC.
 6. The content classifier, with its test set.
@@ -759,8 +797,6 @@ that has no unique word as the case it must not name.
   meanings come from SatDump and Scytale-C, and are checked on recordings.
   The presentation code names (0, 6, 7) and the binary position formats
   need a source.
-- Why Identify measures most TDMs at 3 × 1200 Bd, and why the carrier list
-  splits a lone TDM in two (*Detection*).
 - What LES 104's `45 30 10 00` messages are.
 
 ### Legal note
