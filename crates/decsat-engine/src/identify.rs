@@ -470,8 +470,11 @@ impl Identification {
                     }
                 )
             }
-            // A beacon's hint says it all (no symbol rate of its own).
-            Verdict::NotDvbS2 { hint } if self.beacon.is_some() => hint.clone(),
+            // A beacon's hint says it all (no symbol rate of its own), and
+            // so does a hint given before any symbol rate was measured.
+            Verdict::NotDvbS2 { hint } if self.beacon.is_some() || self.symbol_rate.is_none() => {
+                hint.clone()
+            }
             Verdict::NotDvbS2 { hint } => match &self.frame_structure {
                 Some(p) => format!("{hint}, {rs} {ro}; frames: {}", p.describe()),
                 None => format!("{hint}, {rs} {ro}"),
@@ -561,7 +564,13 @@ fn line_at(seq: &[Iq], rate: f64, lo_hz: f64, hi_hz: f64, keep_dc: bool) -> Opti
 
     let bin_hz = rate / n as f64;
     let to_bin = |f: f64| -> i64 { (f / bin_hz).round() as i64 };
-    let (b_lo, b_hi) = (to_bin(lo_hz), to_bin(hi_hz));
+    // No line is above the Nyquist frequency: without this limit a wild
+    // `hi_hz` sized the `band` vector below (100 GB for a 673 GHz guess).
+    let nyquist = (n / 2) as i64;
+    let (b_lo, b_hi) = (
+        to_bin(lo_hz).clamp(-nyquist, nyquist),
+        to_bin(hi_hz).clamp(-nyquist, nyquist),
+    );
     if b_hi <= b_lo {
         return None;
     }
@@ -1054,6 +1063,10 @@ fn tone_fraction(db: &[f32], floor_db: f32, half: usize) -> f64 {
     near / total
 }
 
+/// The hint when the VFO holds more than one carrier.
+pub const SEVERAL_CARRIERS: &str =
+    "more than one carrier in the VFO — put a narrower VFO on one carrier (offset and bandwidth)";
+
 /// Identify the carrier in `x`, a VFO's baseband at `rate`, using the whole
 /// band.
 pub fn identify(x: &[Iq], rate: f64) -> Identification {
@@ -1131,6 +1144,19 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
         let mut id = Identification::bare(Verdict::Carrier, center, band.snr_db, band.bandwidth_hz);
         id.beacon = beacon;
         return id;
+    }
+
+    // Two or more carriers with noise between them: there is no one centre
+    // or symbol rate to demodulate at.
+    if band.gap {
+        return Identification::bare(
+            Verdict::NotDvbS2 {
+                hint: SEVERAL_CARRIERS.into(),
+            },
+            band.center_hz,
+            band.snr_db,
+            band.bandwidth_hz,
+        );
     }
 
     let mut id = Identification::bare(
@@ -2005,6 +2031,32 @@ mod tests {
             );
             assert!(id.mer_db.unwrap() > 12.0, "{want:?}: MER {:?}", id.mer_db);
         }
+    }
+
+    #[test]
+    fn two_carriers_in_a_wide_vfo_are_refused_not_identified() {
+        // Regression: `decode --decoder id` with no `--bandwidth` on an
+        // 8 MS/s capture of several carriers aborted on a 100 GB allocation.
+        // Two QPSK carriers at ∓¼ of the sample rate, noise between them.
+        let cst = decsat_fec::Constellation::qpsk();
+        let a = generic_signal(&cst, 20_000, 16, -4.0, 0.05, 5);
+        let b = generic_signal(&cst, 20_000, 16, 4.0, 0.05, 6);
+        let x: Vec<Iq> = a.iter().zip(&b).map(|(p, q)| p + q).collect();
+        let id = identify_in(&x, 8.0e6, Some(7.2e6));
+        assert!(
+            matches!(&id.verdict, Verdict::NotDvbS2 { hint } if hint == SEVERAL_CARRIERS),
+            "{:?}",
+            id.verdict
+        );
+        assert_eq!(id.summary(), SEVERAL_CARRIERS);
+    }
+
+    #[test]
+    fn a_line_search_beyond_nyquist_stays_inside_the_spectrum() {
+        // A guess far above the sample rate sized a vector by its bins.
+        let mut nz = Noise(9);
+        let x: Vec<Iq> = (0..4096).map(|_| nz.gauss()).collect();
+        assert!(cyclic_symbol_rate(&x, 8.0e6, 6.7e15, 0.15).is_none());
     }
 
     #[test]
