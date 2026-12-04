@@ -1,0 +1,11 @@
+[package]
+name = "decsat-stdc"
+description = "Inmarsat-C (STD-C) forward channels: frame sync, deinterleaving, Viterbi and descrambling of the NCS common channel and LES TDMs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+decsat-modem = { path = "../decsat-modem" }

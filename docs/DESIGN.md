@@ -402,38 +402,66 @@ wrong* below).
 
 | Need | In DecSAT already | To check |
 |---|---|---|
-| K = 7, rate ½ Viterbi | `decsat-modem::conv::Viterbi` (G1 = 171₈, G2 = 133₈, newest bit at bit 6) | SatDump gives the generators as 109 and 79 (155₈ and 117₈). Reversing their 7 bits gives 133₈ and 171₈, so it is probably the same code in the opposite register order. Confirm on a recording: a frame decodes or it does not. |
+| K = 7, rate ½ Viterbi | `decsat-modem::conv::Viterbi` (G1 = 171₈, G2 = 133₈, newest bit at bit 6) | Confirmed 2026-12-04: the same code. SatDump's 109 and 79 (newest bit at bit 0) are 133₈ and 171₈ with the newest bit at bit 6, sent Y first, then X. |
 | 1200 Bd BPSK demodulator | `decsat-engine::psk` (generic PSK), Aero's A-BPSK receiver (600/1200 bit/s, through DecAero) | Roll-off and filtering of STD-C are not known to us. The carriers measure about 2.0 kHz wide at 1200.08 Bd, so measure the roll-off from a recording. |
 | A VFO decoder with a card, CLI and remote | The GMR-2+ decoder: `DecoderKind`, its view and session in `vfo.rs`, a card in the GUI, `--decoder` in the CLI, the messages in `decsat-remote` | — |
 
 ### Physical and frame layer
 
 From SatDump's `plugins/inmarsat_support/stdc/` (GPL-3.0, as DecSAT; its
-sync word is credited to Scytale-C). To be confirmed on our recordings
-before it is trusted.
+sync word is credited to Scytale-C). **Built and confirmed 2026-12-04** in
+`crates/decsat-stdc` (`frame.rs`) on LES 112's carrier in the 625 kS/s
+recording, demodulated by the generic PSK decoder (`--decoder psk
+--modulation bpsk --symbol-rate 1200 --offset 6000 --bandwidth 3000`):
+
+- All 9 whole frames in the 89 s decode (frame numbers 7836–7844, 10368
+  symbols apart), every packet's checksum good. SatDump found 3 of them in
+  the same recording, and its copy of one (7844) has a bad checksum.
+- The two frames SatDump has whole are the same as ours, byte for byte.
+- `tests/recording.rs` repeats this when `DECSAT_STDC_SYMBOLS` (and,
+  for the comparison, `DECSAT_STDC_SATDUMP_FRM`) name the files. The
+  recording stays out of the repository.
+
+Why SatDump misses frames: the generic PSK demodulator, like SatDump's,
+**slips 180° one to three times in most frames** (at Es/N0 15 dB). The
+timing never slipped. SatDump tests the whole unique word at one
+polarity, so a frame with a slip in it fails, or is decoded partly
+inverted. Here each row's polarity comes from its own two unique-word
+symbols (below), and every frame decodes. Our demodulator (step 2)
+should slip less, but the frame layer does not depend on it.
+
+The format:
 
 - **Carrier:** BPSK, 1200 symbols/s. Measured 1200.08 Bd on AOR-E
   carriers (2026-11-11), each about +1 kHz from the 5 kHz grid (our tuning
   error).
 - **Frame:** 10368 symbols = 8.64 s. 64 rows of 162 symbols. The first two
   symbols of each row are both the same bit of a 64-bit unique word.
-  Valid if more than 120 of the 128 match. The 180° phase ambiguity of BPSK
-  is settled by the sign of the match: an inverted match means invert the
-  frame.
+  Found where the two symbols agree in all but 8 rows (whatever the phase;
+  by chance about once in 10¹⁰). Then each row's polarity is chosen by
+  dynamic programming over the rows, a change of polarity costing 3
+  symbols (more than one bad row's 2, less than two rows' 4), and the
+  frame is accepted with at most 12 unique-word symbols wrong and 8
+  changes. Each row is put right before deinterleaving. A slip inside a
+  row leaves part of it inverted, which the code corrects.
 - **Interleaver:** the rows are permuted, row *i* coming from input row
   (23·*i*) mod 64. Then the 64 × 160 data symbols are read column by
   column.
 - **Code:** rate ½, K = 7 (see the table above). 10240 coded symbols give
-  5120 bits.
+  5120 bits, packed MSB first. Each frame is decoded on its own, from an
+  unknown start state. The decoded bits are encoded again and compared
+  with the symbols, which gives the channel's error rate per frame (0 to
+  2.4 % on this recording).
 - **Descrambler:** each 4-byte group *i* (0–159) has its bytes
-  bit-reversed, then XORed with 0xFF where a 160-entry table has a 1.
-  SatDump keeps the table, not a generator. If a short LFSR produces it, we
-  should find and document the LFSR; if not, the table is copied with
-  credit.
+  bit-reversed, then XORed with 0xFF where a 160-entry table has a 1. The
+  table is the first 160 bits of the 8-bit shift register
+  x⁸ + x⁶ + x⁵ + x⁴ + 1 started from 0000 0001 (found by
+  Berlekamp–Massey; a test holds it).
 - **Result:** 640 bytes a frame. Bytes 2–3 are the frame number
   (big-endian), 10000 frames a day, so frame × 8.64 s is the time of day
   **on the satellite's clock**. Use it for times, not the PC's clock
-  (SatDump uses the PC's clock, which is wrong for a recording).
+  (SatDump uses the PC's clock, which is wrong for a recording). Checked:
+  frame 7841 is 18:49:06 UTC, 51 s into a recording started at 18:48:14.
 
 ### Packet layer
 
@@ -663,7 +691,8 @@ that has no unique word as the case it must not name.
 1. Frame layer on symbols: sync, deinterleave, Viterbi, descramble, frame
    number. Done when the frames SatDump decodes from the LES 112 recording
    come out the same here, and the code and scrambler questions above are
-   answered.
+   answered. **Done 2026-12-04** (`crates/decsat-stdc`; see *Physical and
+   frame layer*).
 2. Demodulator and the VFO decoder: done when every frame of the
    recordings above decodes, and the 1541.450 MHz NCS decodes live.
 3. Detection: the narrow-carrier rate fix, Identify's step 7c and
@@ -680,8 +709,6 @@ that has no unique word as the case it must not name.
   meanings come from SatDump and Scytale-C, and are checked on recordings.
   The presentation code names (0, 6, 7) and the binary position formats
   need a source.
-- The register order of the convolutional code, and whether the
-  scrambling table comes from a generator (above).
 - Why Identify measures most TDMs at 3 × 1200 Bd, and why the carrier list
   splits a lone TDM in two (*Detection*).
 - What LES 104's `45 30 10 00` messages are.
@@ -743,6 +770,9 @@ crates/
                   G.711, and G.728 LD-CELP (decoder from the Recommendation,
                   plus the robbed-sync-bit framing that finds it in a
                   timeslot's sub-rate bits)
+  decsat-stdc     Inmarsat-C (STD-C) forward channels, §3f: frame sync with
+                  row-by-row polarity, deinterleaving, Viterbi (through
+                  decsat-modem's), descrambling; packets and messages to come
   decsat-io       HackRF source (libhackrf FFI / soapy), IQ file reader/writer
                   (cs8/cs16/cf32), HackRF TX sink, ring buffers
   decsat-engine   orchestrates RX (and TX) chain; ACM state; multistream/ISI
