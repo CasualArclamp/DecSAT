@@ -67,15 +67,15 @@ fn frames_from_a_recording() {
         let (good, bad) = packets(&f.bytes);
         eprintln!(
             "frame {:5} at symbol {:6}: UW errors {:2}, flips {}, channel BER {:.4}, packets {good} good {bad} bad, first {:02x}",
-            f.number(),
+            f.number().unwrap_or(0),
             f.start,
             f.sync.uw_errors,
             f.sync.flips,
             f.channel_ber(),
             f.bytes[0]
         );
-        assert!(good > 0, "frame {} has no good packet", f.number());
-        assert_eq!(bad, 0, "frame {} has a bad packet", f.number());
+        assert!(good > 0, "frame {:?} has no good packet", f.number());
+        assert_eq!(bad, 0, "frame {:?} has a bad packet", f.number());
     }
     let expected = (sym.len() - 10368) / 10368;
     assert!(
@@ -84,7 +84,11 @@ fn frames_from_a_recording() {
         frames.len()
     );
     for w in frames.windows(2) {
-        assert_eq!(w[1].number(), w[0].number() + 1, "frames in sequence");
+        assert_eq!(
+            w[1].number().unwrap(),
+            w[0].number().unwrap() + 1,
+            "frames in sequence"
+        );
         assert_eq!(w[1].start - w[0].start, 10368);
     }
 
@@ -93,11 +97,14 @@ fn frames_from_a_recording() {
     // ours, byte for byte. SatDump keeps frames with a phase slip in them
     // inverted in part (on this recording frame 7844, a bad checksum in its
     // first packet); those are only reported.
-    if let Ok(frm) = std::env::var("DECSAT_STDC_SATDUMP_FRM") {
+    if let Some(frm) = std::env::var("DECSAT_STDC_SATDUMP_FRM")
+        .ok()
+        .filter(|f| !f.is_empty())
+    {
         let theirs = std::fs::read(&frm).expect("reading SatDump's .frm");
         for t in theirs.as_chunks::<FRAME_BYTES>().0 {
             let n = u16::from_be_bytes([t[2], t[3]]);
-            let ours = frames.iter().find(|f| f.number() == n);
+            let ours = frames.iter().find(|f| f.number() == Some(n));
             let ours = ours.unwrap_or_else(|| panic!("SatDump's frame {n} not found here"));
             if packets(t).1 > 0 {
                 eprintln!(

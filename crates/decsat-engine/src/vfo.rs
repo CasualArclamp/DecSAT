@@ -120,6 +120,9 @@ pub enum DecoderKind {
     /// and the broadcast System Information (network, location area,
     /// neighbours, timing). Measured, not in the GMR-2 specification.
     Gmr2,
+    /// Inmarsat-C (STD-C) forward channel ([`crate::stdc`]): the NCS
+    /// common channel or an LES TDM, 1200 Bd BPSK, decoded to frames.
+    Stdc,
     /// Generic PSK/APSK: lock any linearly modulated carrier and write its
     /// hard-decided symbols to a `.bin` file, one byte per symbol; on BPSK
     /// and QPSK look for a convolutional code meanwhile (the Viterbi
@@ -152,7 +155,7 @@ pub enum DecoderKind {
 }
 
 impl DecoderKind {
-    pub const ALL: [DecoderKind; 35] = [
+    pub const ALL: [DecoderKind; 36] = [
         DecoderKind::Identify,
         DecoderKind::Dvbs2Ip,
         DecoderKind::Dvbs2Ts,
@@ -174,6 +177,7 @@ impl DecoderKind {
         DecoderKind::Bgan,
         DecoderKind::Aero,
         DecoderKind::Gmr2,
+        DecoderKind::Stdc,
         DecoderKind::PskSymbols,
         DecoderKind::Tdma,
         DecoderKind::ReturnPool,
@@ -219,6 +223,7 @@ impl DecoderKind {
             DecoderKind::Gmr2 => {
                 "Inmarsat GMR-2+ (IsatPhone) 50 kHz carrier → sync, System Information"
             }
+            DecoderKind::Stdc => "Inmarsat-C (STD-C) 1200 Bd TDM → frames",
             DecoderKind::PskSymbols => "Generic PSK → symbols (.bin) + code search",
             DecoderKind::Tdma => "TDMA bursts (layout, slots, terminals)",
             DecoderKind::ReturnPool => "Return pool (Mx-DMA / MF-TDMA: layout, frame, outbound)",
@@ -261,6 +266,7 @@ impl DecoderKind {
             DecoderKind::Bgan => "bgan",
             DecoderKind::Aero => "aero",
             DecoderKind::Gmr2 => "gmr2",
+            DecoderKind::Stdc => "stdc",
             DecoderKind::PskSymbols => "psk",
             DecoderKind::Tdma => "tdma",
             DecoderKind::ReturnPool => "return-pool",
@@ -387,6 +393,7 @@ impl DecoderKind {
                 | DecoderKind::Bgan
                 | DecoderKind::Aero
                 | DecoderKind::Gmr2
+                | DecoderKind::Stdc
         )
     }
 
@@ -413,6 +420,7 @@ impl DecoderKind {
             DecoderKind::Bgan => "BGAN",
             DecoderKind::Aero => "AERO",
             DecoderKind::Gmr2 => "GMR2",
+            DecoderKind::Stdc => "STDC",
             DecoderKind::PskSymbols => "PSK",
             DecoderKind::Tdma => "TDMA",
             DecoderKind::ReturnPool => "POOL",
@@ -806,6 +814,8 @@ pub struct VfoStatus {
     pub aero: Option<crate::aero::AeroView>,
     /// Inmarsat GMR-2+: the beam, frame number and System Information.
     pub gmr2: Option<crate::gmr2::Gmr2View>,
+    /// Inmarsat-C: the carrier, its frames and the log.
+    pub stdc: Option<crate::stdc::StdcView>,
 }
 
 /// A running demodulator's carrier loop, for display.
@@ -1199,6 +1209,8 @@ enum Decoder {
     Aero(Box<crate::aero::AeroSession>),
     /// Inmarsat GMR-2+: the 50 kHz forward control carrier.
     Gmr2(Box<crate::gmr2::Gmr2Session>),
+    /// Inmarsat-C: an NCS common channel or LES TDM.
+    Stdc(Box<crate::stdc::StdcSession>),
     /// A satellite beacon: the receiver, and its files while recording.
     Beacon {
         rx: Box<crate::beacon::BeaconRx>,
@@ -1619,6 +1631,9 @@ impl Worker {
             ))),
             DecoderKind::Gmr2 => {
                 Decoder::Gmr2(Box::new(crate::gmr2::Gmr2Session::new(ddc.out_rate())))
+            }
+            DecoderKind::Stdc => {
+                Decoder::Stdc(Box::new(crate::stdc::StdcSession::new(ddc.out_rate())))
             }
             DecoderKind::Aero => Decoder::Aero(Box::new(crate::aero::AeroSession::new(
                 ddc.out_rate(),
@@ -2451,6 +2466,18 @@ impl Worker {
                 }
             }
             Decoder::Gmr2(g) => g.push(&self.bb),
+            Decoder::Stdc(c) => {
+                let tag = format!(
+                    "{}-{}",
+                    self.settings.name.replace(' ', "_"),
+                    crate::rf::freq_tag(self.settings.offset_hz)
+                );
+                c.set_recording(self.settings.record, &self.settings.record_dir, &tag);
+                c.push(&self.bb);
+                // The packet layer (to come) takes the frames; until then
+                // they are counted and logged by the session.
+                c.take_frames();
+            }
             Decoder::Aero(a) => {
                 let tag = format!(
                     "{}-{}",
@@ -2682,6 +2709,7 @@ impl Worker {
         st.bgan = None;
         st.aero = None;
         st.gmr2 = None;
+        st.stdc = None;
 
         match &self.decoder {
             Decoder::Identify {
@@ -2930,6 +2958,18 @@ impl Worker {
                 st.scatter = v.scatter.clone();
                 st.symbol_rate = Some(crate::gmr2::BIT_RATE / 2.0);
                 st.gmr2 = Some(v);
+            }
+            Decoder::Stdc(c) => {
+                let v = c.view();
+                st.message = v.message.clone();
+                st.scatter = v.scatter.clone();
+                st.symbol_rate = Some(decsat_stdc::SYMBOL_RATE);
+                st.frames = v.frames;
+                if let Some((p, n)) = &v.recording {
+                    st.recording = Some((p.clone(), *n));
+                    st.recording_active = true;
+                }
+                st.stdc = Some(v);
             }
             Decoder::Aero(a) => {
                 let mut v = a.view();

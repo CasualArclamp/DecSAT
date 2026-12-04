@@ -6144,6 +6144,7 @@ fn mode_title(decoder: DecoderKind) -> &'static str {
         DecoderKind::Bgan => "Inmarsat BGAN",
         DecoderKind::Aero => "Inmarsat Aero",
         DecoderKind::Gmr2 => "Inmarsat GMR-2+",
+        DecoderKind::Stdc => "Inmarsat-C",
         DecoderKind::PskSymbols => "PSK",
         DecoderKind::Tdma => "TDMA",
         DecoderKind::ReturnPool => "Return pool",

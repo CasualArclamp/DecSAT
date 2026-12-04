@@ -193,6 +193,15 @@ impl Viterbi {
         self.pending = 0;
     }
 
+    /// Start (or restart, after [`Viterbi::reset`]) from a known encoder
+    /// state: the 6 most recent bits, bit 5 newest; 0 for an encoder that
+    /// starts cleared. Other states are ruled out.
+    pub fn start_in(&mut self, state: usize) {
+        assert!(state < 64);
+        self.metric = [-1e9; 64];
+        self.metric[state] = 0.0;
+    }
+
     /// One trellis step on a soft (X, Y) pair; decided bits go to `out`
     /// once enough steps follow them.
     pub fn push(&mut self, sx: f32, sy: f32, out: &mut Vec<u8>) {
@@ -232,14 +241,19 @@ impl Viterbi {
     /// Decide the `n` oldest undecided bits, tracing back from the best
     /// state through everything after them.
     fn traceback(&mut self, n: usize, out: &mut Vec<u8>) {
-        let len = self.decisions.len();
-        let mut s = self
+        let best = self
             .metric
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
             .map(|(i, _)| i)
             .unwrap();
+        self.traceback_from(best, n, out);
+    }
+
+    /// As [`Viterbi::traceback`], from state `s`.
+    fn traceback_from(&mut self, mut s: usize, n: usize, out: &mut Vec<u8>) {
+        let len = self.decisions.len();
         let mut bits = vec![0u8; len];
         for t in (0..len).rev() {
             bits[t] = (s >> 5) as u8;
@@ -259,6 +273,16 @@ impl Viterbi {
         if self.pending > 0 {
             let n = self.pending;
             self.traceback(n, out);
+        }
+    }
+
+    /// Decide everything still pending, the block known to end in encoder
+    /// state `state` (0 for a block whose last 6 bits are 0).
+    pub fn flush_to(&mut self, state: usize, out: &mut Vec<u8>) {
+        assert!(state < 64);
+        if self.pending > 0 {
+            let n = self.pending;
+            self.traceback_from(state, n, out);
         }
     }
 }
@@ -323,6 +347,35 @@ mod tests {
             let n = data.len() - 40;
             assert_eq!(got[..n], data[..n], "rate {}", rate.name());
         }
+    }
+
+    #[test]
+    fn known_start_and_end_states() {
+        // A block from the cleared encoder, ending in 6 zero bits, its
+        // first and last coded pairs erased: only the known states can
+        // recover the bits at its two ends.
+        let mut data = bits(500, 3);
+        data.extend([0u8; 6]);
+        let mut enc = Encoder::new(Rate::R1_2);
+        let mut coded = Vec::new();
+        for &b in &data {
+            enc.push(b, &mut coded);
+        }
+        let mut soft: Vec<f32> = coded
+            .iter()
+            .map(|&c| if c == 0 { 1.0 } else { -1.0 })
+            .collect();
+        let n = soft.len();
+        soft[..2].fill(0.0);
+        soft[n - 2..].fill(0.0);
+        let mut v = Viterbi::new();
+        v.start_in(0);
+        let mut got = Vec::new();
+        for p in soft.as_chunks::<2>().0 {
+            v.push(p[0], p[1], &mut got);
+        }
+        v.flush_to(0, &mut got);
+        assert_eq!(got, data);
     }
 
     #[test]

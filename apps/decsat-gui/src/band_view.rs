@@ -459,6 +459,16 @@ pub fn badge(s: &VfoSettings, st: Option<&VfoStatus>) -> String {
             Some(g) if !g.searching => "GMR2 · no lock".into(),
             _ => "GMR2 searching".into(),
         },
+        // "STDC 7841 · 15.3 dB": the last frame's number and Es/N0.
+        DecoderKind::Stdc => match &st.stdc {
+            Some(c) if c.locked => format!(
+                "STDC {} · {:.1} dB",
+                c.frame_number.unwrap_or(0),
+                c.es_n0_db
+            ),
+            Some(c) if !c.searching => "STDC · no frames".into(),
+            _ => "STDC searching".into(),
+        },
         // "BGAN 12.4 dB · 87 %": Es/N0 and the share of blocks that decoded.
         DecoderKind::Bgan => match &st.bgan {
             Some(b) if b.rx.locked && b.rx.blocks_total > 0 => format!(

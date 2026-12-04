@@ -128,12 +128,13 @@ pub(crate) fn decoder_by_name(name: &str) -> Result<DecoderKind> {
         "bgan" | "inmarsat" => DecoderKind::Bgan,
         "aero" => DecoderKind::Aero,
         "gmr2" | "gmr2+" | "isatphone" => DecoderKind::Gmr2,
+        "stdc" | "std-c" | "inmarsat-c" => DecoderKind::Stdc,
         "beacon" | "tlm" | "telemetry" => DecoderKind::Beacon,
         "p3" | "p3-beacon" | "qo100" | "ao40" => DecoderKind::P3Beacon,
         "hs" | "hs-beacon" | "hsmodem" | "multimedia" => DecoderKind::HsBeacon,
         "barker" | "b11" | "barker-tdm" => DecoderKind::BarkerTdm,
         other => bail!(
-            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, aero, gmr2, beacon, p3, hs, barker)"
+            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, aero, gmr2, stdc, beacon, p3, hs, barker)"
         ),
     })
 }
@@ -717,6 +718,9 @@ pub(crate) fn report(st: &VfoStatus) {
     }
     if let Some(v) = &st.gmr2 {
         print_gmr2(v);
+    }
+    if let Some(v) = &st.stdc {
+        print_stdc(v);
     }
     if let Some(v) = &st.p3 {
         print_p3(v);
@@ -2675,6 +2679,28 @@ fn print_programme(p: &decsat_engine::ProgrammeView) {
 }
 
 /// An Inmarsat GMR-2+ carrier's beam, frame number and System Information.
+/// An Inmarsat-C carrier's frames and log.
+fn print_stdc(v: &decsat_engine::stdc::StdcView) {
+    println!(
+        "Inmarsat-C: {} frames ({} missed), carrier {:+.1} Hz, Es/N0 {:.1} dB · last frame {} ({} UTC), channel BER {:.2} % · {} phase jumps in all · carrier found {} time(s)",
+        v.frames,
+        v.missed,
+        v.carrier_hz,
+        v.es_n0_db,
+        v.frame_number.map_or("-".into(), |n| n.to_string()),
+        v.time_utc.as_deref().unwrap_or("-"),
+        100.0 * v.channel_ber,
+        v.flips_total,
+        v.acquisitions
+    );
+    if v.too_narrow || v.frames == 0 {
+        println!("  {}", v.message);
+    }
+    for l in &v.lines {
+        println!("  [{:7.2} s] {}", l.seconds, l.text);
+    }
+}
+
 fn print_gmr2(v: &decsat_engine::gmr2::Gmr2View) {
     println!(
         "GMR-2+: {} runs, carrier {:+.0} Hz, Eb/N0 {:.1} dB · sync {} good {} bad · BCCH {} good {} bad · m-sequence {} · HM sync {}",

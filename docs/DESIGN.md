@@ -423,12 +423,16 @@ recording, demodulated by the generic PSK decoder (`--decoder psk
   recording stays out of the repository.
 
 Why SatDump misses frames: the generic PSK demodulator, like SatDump's,
-**slips 180° one to three times in most frames** (at Es/N0 15 dB). The
-timing never slipped. SatDump tests the whole unique word at one
-polarity, so a frame with a slip in it fails, or is decoded partly
-inverted. Here each row's polarity comes from its own two unique-word
-symbols (below), and every frame decodes. Our demodulator (step 2)
-should slip less, but the frame layer does not depend on it.
+**slips 180° one to three times in most frames** (at Es/N0 15 dB).
+SatDump tests the whole unique word at one polarity, so a frame with a
+slip in it fails, or is decoded partly inverted. Here each row's
+polarity comes from its own two unique-word symbols (below), and every
+frame decodes. The STD-C decoder (step 2) slips as often, with a carrier
+loop as narrow as 6 Hz, and the same channel error rate as the generic
+one: the jumps are in the signal or the recording chain, not the loop.
+They grow with the carrier's distance from the recording's centre (23 in
+9 frames at +6 kHz, 49–64 at +96 to +176 kHz), which points at the
+chain. Rarely a symbol is lost or gained mid-frame too (below).
 
 The format:
 
@@ -442,23 +446,38 @@ The format:
   dynamic programming over the rows, a change of polarity costing 3
   symbols (more than one bad row's 2, less than two rows' 4), and the
   frame is accepted with at most 12 unique-word symbols wrong and 8
-  changes. Each row is put right before deinterleaving. A slip inside a
-  row leaves part of it inverted, which the code corrects.
+  changes (searching; once following frames, 28 and 20, with the decoded
+  frame's channel error rate under 15 %). The same dynamic programming
+  lets each row start up to 2 symbols off, a move costing 6 symbols, for
+  a symbol lost or gained mid-frame. Each row is cut out at its start and
+  put right, then decoded in up to three passes, each kept only if it
+  disagrees less with its own decoded bits encoded again: (1) as the
+  unique word says; (2) rows moved or turned over where their 160 data
+  symbols agree with pass 1's bits by 24 more; (3) inside each row, the
+  run that disagrees most (Kadane, at least 10 more wrong than right)
+  turned back, for a 180° jump inside a row.
 - **Interleaver:** the rows are permuted, row *i* coming from input row
   (23·*i*) mod 64. Then the 64 × 160 data symbols are read column by
   column.
 - **Code:** rate ½, K = 7 (see the table above). 10240 coded symbols give
-  5120 bits, packed MSB first. Each frame is decoded on its own, from an
-  unknown start state. The decoded bits are encoded again and compared
-  with the symbols, which gives the channel's error rate per frame (0 to
-  2.4 % on this recording).
+  5120 bits, packed MSB first. Each frame is coded on its own **from the
+  encoder's zero state and ends there** (its last 6 bits are 0: 22 frames
+  of 22 on the NCS and LES 112); the Viterbi decoder is told both
+  (`Viterbi::start_in`, `flush_to`). Without that, the frame number was
+  the first thing lost on a weak frame. The decoded bits are encoded
+  again and compared with the symbols, which gives the channel's error
+  rate per frame (0 to 2.4 % on this recording before the jumps are
+  found, 0.00 % after).
 - **Descrambler:** each 4-byte group *i* (0–159) has its bytes
   bit-reversed, then XORed with 0xFF where a 160-entry table has a 1. The
   table is the first 160 bits of the 8-bit shift register
   x⁸ + x⁶ + x⁵ + x⁴ + 1 started from 0000 0001 (found by
   Berlekamp–Massey; a test holds it).
-- **Result:** 640 bytes a frame. Bytes 2–3 are the frame number
-  (big-endian), 10000 frames a day, so frame × 8.64 s is the time of day
+- **Result:** 640 bytes a frame. Bytes 2–3 of the Bulletin Board, the
+  packet (0x7D) that starts every frame seen, are the frame number
+  (big-endian), 10000 frames a day (a frame whose first packet is not
+  one, or a number over 9999, has none: the decoder counts on from the
+  frame before, and says so), so frame × 8.64 s is the time of day
   **on the satellite's clock**. Use it for times, not the PC's clock
   (SatDump uses the PC's clock, which is wrong for a recording). Checked:
   frame 7841 is 18:49:06 UTC, 51 s into a recording started at 18:48:14.
@@ -695,6 +714,37 @@ that has no unique word as the case it must not name.
    frame layer*).
 2. Demodulator and the VFO decoder: done when every frame of the
    recordings above decodes, and the 1541.450 MHz NCS decodes live.
+   **Done 2026-12-04.** `--decoder stdc`
+   (`crates/decsat-engine/src/stdc.rs`): the carrier from the squared
+   signal's spectrum over 2 s, then a BPSK demodulator (carrier loop
+   B·T 0.005) and the deframer; acquired again after 4 frames' time with
+   none. Record writes the frames, 640 bytes each, as SatDump's `.frm`.
+   Results (`decode --fast`, VFO 4 kHz):
+   - 625 kS/s recording, 2026-11-11: all seven LES TDMs (+6 to +176 kHz),
+     9 frames of 9 each, every packet's checksum good (244 packets).
+   - 78 kS/s, 2026-11-13: the NCS (1541.450 MHz) 12 of 13 frames whole,
+     LES 112 12 of 13. The two lost frames had 8–9 % channel errors, past
+     what the code corrects (6.9 % still came out whole). Weak frames
+     fall about 47 s and 90–100 s into both recordings, made 8 minutes
+     apart on different carriers: the receiver or the recording, to look
+     at.
+   - Synthetic carrier, 730 Hz off, Es/N0 10 dB: every frame after the
+     first.
+   - **Live**, RTL-SDR V3 with an L-band patch and preamp (bias tee),
+     through `rtl_tcp -T -s 1024000 -g 40` and `--net`: the NCS
+     1541.450 MHz, 14 frames of 14 in 130 s, and LES 112, 11 of 11 in
+     100 s; every packet's checksum good, no phase jumps, no symbol lost.
+     (So the jumps in the gqrx recordings came from that chain.) The
+     dongle was 0.6 kHz low, and drifted about 1 Hz/s as it warmed.
+   - The live test found a fault in the network source (and the SDR++
+     one, built the same way): when 100 ms passed with no data it handed
+     the engine 256 samples of silence, which rtl_tcp's bursts (256 KB,
+     128 ms apart at 1.024 MS/s) set off between nearly every pair, moving
+     the symbol timing several times a second. Not a frame was found.
+     Now silence comes only before the first data or after a second with
+     none (`STALL`), with a test.
+   `crates/decsat-stdc/examples/stdc_symbols.rs` shows a symbol file's
+   frames row by row (shift, polarity, errors).
 3. Detection: the narrow-carrier rate fix, Identify's step 7c and
    `decsat scan --decode` (see *Detection* for when it is done).
 4. Packets, signalling in words, the card and Record.

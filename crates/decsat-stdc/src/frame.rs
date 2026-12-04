@@ -21,8 +21,21 @@
 //! polarity (SatDump's) lost those frames. Here each row's polarity is
 //! chosen from its two unique-word symbols, a change of polarity between
 //! rows costing [`FLIP_COST`], so a single bad row is not taken for a slip.
-//! A slip inside a row leaves part of that row inverted; the Viterbi
-//! decoder corrects that, since the deinterleaver spreads it thinly.
+//! A slip inside a row leaves part of that row inverted: the first pass's
+//! decoded bits, encoded again, show which part, and it is turned back for
+//! a second pass.
+//!
+//! **Row timing.** A symbol lost or gained mid-frame (the timing loop, or
+//! samples dropped on the way from the radio) moves every later row. The
+//! same fit lets a row start up to [`MAX_SHIFT`] symbols from where the
+//! frame says, a change of shift costing [`SHIFT_COST`], and each row is
+//! cut out at its own start.
+//!
+//! **Start and end.** Every frame is coded on its own, from the encoder's
+//! zero state, and its last 6 bits are 0, so it ends there too (22 frames
+//! of 22 on the NCS and LES 112, 2026-12-04). The decoder is told both:
+//! without that, the first bytes (the frame number) were the first lost
+//! on a weak frame.
 //!
 //! **The code.** SatDump gives the generators as 109 and 79 (decimal) with
 //! the newest bit at bit 0 of the register, first output first. With the
@@ -79,14 +92,51 @@ const G_X: u8 = 0o171;
 /// more than one row's two symbols (so one bad row stays as it is), less
 /// than two rows' four (so a slip that lasts two rows is followed).
 pub const FLIP_COST: u32 = 3;
-/// At most this many of the 64 rows may have their two unique-word
-/// symbols differ (noise; a slip inside one of the two).
-pub const MAX_UNEQUAL_ROWS: usize = 8;
-/// At most this many unique-word symbols of 128 may be wrong once each
-/// row's polarity is chosen.
-pub const MAX_UW_ERRORS: u32 = 12;
-/// At most this many changes of polarity in a frame.
-pub const MAX_FLIPS: u32 = 8;
+/// Symbols a row's start may be from where the frame's start puts it.
+pub const MAX_SHIFT: i32 = 2;
+/// The cost of a row's start moving by a symbol, in unique-word symbols:
+/// a misplaced row's two symbols are random (1 wrong on average), so a
+/// move needs about six rows to back it, and is not made for noise.
+pub const SHIFT_COST: u32 = 6;
+
+/// How closely the unique word must fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Rows (of 64) whose two unique-word symbols may differ (noise; a
+    /// jump between the two).
+    pub max_unequal_rows: usize,
+    /// Unique-word symbols (of 128) that may be wrong once each row's
+    /// polarity is chosen.
+    pub max_uw_errors: u32,
+    /// Changes of polarity between rows.
+    pub max_flips: u32,
+    /// Moves of the rows' start (symbols lost or gained mid-frame).
+    pub max_shifts: u32,
+}
+
+/// Searching, where any position may be tried: strict. Random data passes
+/// the first test about once in 10¹⁰.
+pub const SEARCH: Limits = Limits {
+    max_unequal_rows: 8,
+    max_uw_errors: 12,
+    max_flips: 8,
+    max_shifts: 2,
+};
+
+/// Following frames, where only the positions a frame after the last are
+/// tried: loose, for carriers with many phase jumps (one LES TDM had 12 in
+/// a frame). A frame taken this way must also decode with a channel error
+/// rate under [`MAX_TRACK_BER`].
+pub const TRACK: Limits = Limits {
+    max_unequal_rows: 20,
+    max_uw_errors: 28,
+    max_flips: 20,
+    max_shifts: 4,
+};
+
+/// A frame found while following must decode with fewer channel errors
+/// than this; noise taken for a frame decodes at about 50 %.
+pub const MAX_TRACK_BER: f64 = 0.15;
 
 #[inline]
 fn bit(soft: f32) -> u8 {
@@ -105,77 +155,130 @@ pub struct Sync {
     pub uw_errors: u32,
     /// Changes of polarity between rows.
     pub flips: u32,
+    /// Moves of the rows' start.
+    pub shifts: u32,
     /// Per transmitted row: true where the row came in inverted.
     pub inverted: [bool; ROWS],
+    /// Per transmitted row: its start, in symbols from where the frame's
+    /// start puts it.
+    pub shift: [i8; ROWS],
 }
 
 /// The unique word at the start of `sym` (at least [`FRAME_SYMBOLS`]
-/// long), or `None` if it is not there.
+/// long) within the [`SEARCH`] limits, or `None`.
+pub fn sync_at(sym: &[f32]) -> Option<Sync> {
+    sync_within(sym, &SEARCH)
+}
+
+/// The unique word at the start of `sym` within `limits`, or `None`.
 ///
 /// A quick test first: the two unique-word symbols of a row are equal,
-/// whatever the phase, in all but [`MAX_UNEQUAL_ROWS`] rows. For random
-/// data that is about one chance in 10¹⁰. Then each row's polarity is
-/// chosen as the module notes say, and the unique word must fit.
-pub fn sync_at(sym: &[f32]) -> Option<Sync> {
+/// whatever the phase, in all but `max_unequal_rows` rows. Then each
+/// row's polarity is chosen as the module notes say, and the unique word
+/// must fit.
+pub fn sync_within(sym: &[f32], limits: &Limits) -> Option<Sync> {
     assert!(sym.len() >= FRAME_SYMBOLS);
     let mut unequal = 0;
     for r in 0..ROWS {
         let p = r * ROW_SYMBOLS;
         if bit(sym[p]) != bit(sym[p + 1]) {
             unequal += 1;
-            if unequal > MAX_UNEQUAL_ROWS {
+            if unequal > limits.max_unequal_rows {
                 return None;
             }
         }
     }
-    let s = polarity(|r| (bit(sym[r * ROW_SYMBOLS]), bit(sym[r * ROW_SYMBOLS + 1])));
-    (s.uw_errors <= MAX_UW_ERRORS && s.flips <= MAX_FLIPS).then_some(s)
+    let s = fit(sym);
+    (s.uw_errors <= limits.max_uw_errors
+        && s.flips <= limits.max_flips
+        && s.shifts <= limits.max_shifts)
+        .then_some(s)
 }
 
-/// Each row's polarity by dynamic programming over the rows: the cost of a
-/// row is its unique-word symbols that disagree, a change costs
-/// [`FLIP_COST`].
-fn polarity(row: impl Fn(usize) -> (u8, u8)) -> Sync {
-    // cost[p]: the cheapest path ending with the current row at polarity p.
-    let mut cost = [0u32; 2];
-    let mut from = [[0u8; 2]; ROWS];
-    for (r, f) in from.iter_mut().enumerate() {
-        let (a, b) = row(r);
+/// The unique word's fit at the start of `sym` with no limits: the rows
+/// whose two symbols differ, and the polarity fit. For reports of a frame
+/// missed.
+pub fn measure(sym: &[f32]) -> (usize, Sync) {
+    assert!(sym.len() >= FRAME_SYMBOLS);
+    let unequal = (0..ROWS)
+        .filter(|r| bit(sym[r * ROW_SYMBOLS]) != bit(sym[r * ROW_SYMBOLS + 1]))
+        .count();
+    (unequal, fit(sym))
+}
+
+/// Each row's polarity and start by dynamic programming over the rows.
+/// The state is (shift, polarity); a row costs its unique-word symbols
+/// that disagree there (both, where the shift runs off the symbols given),
+/// a change of polarity [`FLIP_COST`], a move of a symbol [`SHIFT_COST`].
+/// The first row is where the frame starts.
+fn fit(sym: &[f32]) -> Sync {
+    const W: usize = (2 * MAX_SHIFT + 1) as usize;
+    const STATES: usize = 2 * W;
+    let state = |d: i32, p: u8| (d + MAX_SHIFT) as usize * 2 + p as usize;
+    let unpack = |s: usize| ((s / 2) as i32 - MAX_SHIFT, (s % 2) as u8);
+    let row_cost = |r: usize, d: i32, p: u8| -> u32 {
+        let at = r as i64 * ROW_SYMBOLS as i64 + d as i64;
+        if at < 0 || at + 1 >= sym.len() as i64 {
+            return 2;
+        }
+        let (a, b) = (bit(sym[at as usize]), bit(sym[at as usize + 1]));
         let uw = UNIQUE_WORD[r];
-        let here = |p: u8| ((a ^ p) != uw) as u32 + ((b ^ p) != uw) as u32;
-        let mut next = [0u32; 2];
-        for p in 0..2u8 {
-            let stay = cost[p as usize];
-            let change = cost[(p ^ 1) as usize] + if r == 0 { 0 } else { FLIP_COST };
-            let (best, prev) = if stay <= change {
-                (stay, p)
-            } else {
-                (change, p ^ 1)
-            };
-            next[p as usize] = best + here(p);
-            f[p as usize] = prev;
+        ((a ^ p) != uw) as u32 + ((b ^ p) != uw) as u32
+    };
+    const NONE: u32 = u32::MAX / 4;
+    let mut cost = [NONE; STATES];
+    for p in 0..2 {
+        cost[state(0, p)] = row_cost(0, 0, p);
+    }
+    let mut from = vec![[0u8; STATES]; ROWS];
+    for (r, f) in from.iter_mut().enumerate().skip(1) {
+        let mut next = [NONE; STATES];
+        for (to, slot) in next.iter_mut().enumerate() {
+            let (d, p) = unpack(to);
+            let mut best = (NONE, 0usize);
+            for (prev, &c) in cost.iter().enumerate() {
+                let (dp, pp) = unpack(prev);
+                if c >= NONE || (d - dp).abs() > 1 {
+                    continue;
+                }
+                let step =
+                    c + if pp != p { FLIP_COST } else { 0 } + if dp != d { SHIFT_COST } else { 0 };
+                if step < best.0 {
+                    best = (step, prev);
+                }
+            }
+            if best.0 < NONE {
+                *slot = best.0 + row_cost(r, d, p);
+                f[to] = best.1 as u8;
+            }
         }
         cost = next;
     }
-    let mut p = if cost[0] <= cost[1] { 0u8 } else { 1u8 };
-    let mut inverted = [false; ROWS];
-    let mut uw_errors = 0;
-    let mut flips = 0;
+    // Ties: the state with no shift first.
+    let mut s = (0..STATES)
+        .min_by_key(|&i| (cost[i], unpack(i).0.abs()))
+        .expect("states");
+    let mut sync = Sync {
+        uw_errors: 0,
+        flips: 0,
+        shifts: 0,
+        inverted: [false; ROWS],
+        shift: [0; ROWS],
+    };
     for r in (0..ROWS).rev() {
-        inverted[r] = p == 1;
-        let (a, b) = row(r);
-        uw_errors += ((a ^ p) != UNIQUE_WORD[r]) as u32 + ((b ^ p) != UNIQUE_WORD[r]) as u32;
-        let prev = from[r][p as usize];
-        if r > 0 && prev != p {
-            flips += 1;
+        let (d, p) = unpack(s);
+        sync.inverted[r] = p == 1;
+        sync.shift[r] = d as i8;
+        sync.uw_errors += row_cost(r, d, p);
+        if r > 0 {
+            let prev = from[r][s] as usize;
+            let (dp, pp) = unpack(prev);
+            sync.flips += (pp != p) as u32;
+            sync.shifts += (dp != d) as u32;
+            s = prev;
         }
-        p = prev;
     }
-    Sync {
-        uw_errors,
-        flips,
-        inverted,
-    }
+    sync
 }
 
 /// A decoded frame.
@@ -185,23 +288,31 @@ pub struct Frame {
     pub bytes: [u8; FRAME_BYTES],
     /// How the unique word matched.
     pub sync: Sync,
+    /// Rows found inverted in part (a 180° jump inside the row) and put
+    /// right before the second pass.
+    pub partial_rows: u32,
     /// Coded symbols (of 10240) whose sign disagrees with the decoded
     /// bits encoded again: the channel's errors, as the code saw them.
     pub coded_errors: u32,
+    /// The same, per transmitted row (of 160 data symbols).
+    pub row_errors: [u16; ROWS],
     /// Where the frame began, in symbols from the start of the stream.
     pub start: u64,
 }
 
 impl Frame {
-    /// The frame number, bytes 2–3: frames since 00:00 UTC.
-    pub fn number(&self) -> u16 {
-        u16::from_be_bytes([self.bytes[2], self.bytes[3]])
+    /// The frame number, frames since 00:00 UTC: bytes 2–3 of the
+    /// Bulletin Board, when the frame starts with one (header 0x7D).
+    /// Frames that start with another packet do not say.
+    pub fn number(&self) -> Option<u16> {
+        let n = u16::from_be_bytes([self.bytes[2], self.bytes[3]]);
+        (self.bytes[0] == 0x7D && u32::from(n) < FRAMES_PER_DAY).then_some(n)
     }
 
-    /// Seconds after 00:00 UTC at the start of the frame, by the
+    /// Seconds after 00:00 UTC at the start of frame `number`, by the
     /// satellite's clock.
-    pub fn time_of_day(&self) -> f64 {
-        f64::from(self.number()) * FRAME_SYMBOLS as f64 / SYMBOL_RATE
+    pub fn time_of_day(number: u16) -> f64 {
+        f64::from(number) * FRAME_SYMBOLS as f64 / SYMBOL_RATE
     }
 
     /// The channel's symbol error rate, from [`Frame::coded_errors`].
@@ -210,42 +321,222 @@ impl Frame {
     }
 }
 
-/// Undo the row permutation and the interleaver: the 10240 coded symbols,
-/// each row's polarity put right.
-fn deinterleave(sym: &[f32], sync: &Sync) -> Vec<f32> {
+/// A run of a row's data symbols is taken to be inverted (a 180° jump
+/// inside the row) when, encoded again, it disagrees with the decoded bits
+/// in this many more symbols than it agrees.
+pub const MIN_RUN_GAIN: i32 = 10;
+
+/// The frame's rows, each cut out at its own start and its polarity put
+/// right. Symbols past the end of `sym` are 0 (nothing known).
+fn rows_put_right(sym: &[f32], sync: &Sync) -> Vec<f32> {
+    let mut fixed = vec![0.0f32; FRAME_SYMBOLS];
+    for (r, row) in fixed
+        .as_chunks_mut::<ROW_SYMBOLS>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let sign = if sync.inverted[r] { -1.0 } else { 1.0 };
+        let at = r as i64 * ROW_SYMBOLS as i64 + i64::from(sync.shift[r]);
+        for (k, s) in row.iter_mut().enumerate() {
+            let i = at + k as i64;
+            if i >= 0 && (i as usize) < sym.len() {
+                *s = sign * sym[i as usize];
+            }
+        }
+    }
+    fixed
+}
+
+/// Undo the row permutation and the interleaver: the 10240 coded symbols.
+fn deinterleave(fixed: &[f32]) -> Vec<f32> {
     let mut coded = vec![0.0f32; CODED_SYMBOLS];
     for i in 0..ROWS {
         let tx = (23 * i) % ROWS;
-        let sign = if sync.inverted[tx] { -1.0 } else { 1.0 };
-        let row = &sym[tx * ROW_SYMBOLS + 2..(tx + 1) * ROW_SYMBOLS];
+        let row = &fixed[tx * ROW_SYMBOLS + 2..(tx + 1) * ROW_SYMBOLS];
         for (col, &s) in row.iter().enumerate() {
-            coded[col * ROWS + i] = sign * s;
+            coded[col * ROWS + i] = s;
         }
     }
     coded
 }
 
-/// Decode the frame at the start of `sym`, its unique word already found.
-pub fn decode(sym: &[f32], sync: Sync, start: u64) -> Frame {
-    let coded = deinterleave(sym, &sync);
+/// Viterbi over a frame's coded symbols.
+fn viterbi(coded: &[f32]) -> Vec<u8> {
     let mut v = Viterbi::new();
+    v.start_in(0);
     let mut bits = Vec::with_capacity(FRAME_BITS);
     for pair in coded.as_chunks::<2>().0 {
         v.push(pair[1], pair[0], &mut bits);
     }
-    v.flush(&mut bits);
+    v.flush_to(0, &mut bits);
     debug_assert_eq!(bits.len(), FRAME_BITS);
+    bits
+}
 
-    // The channel's errors: encode again and compare signs. The encoder's
-    // state before the frame is not known, so the first 6 bits' outputs
-    // are left out.
+/// The decoded bits encoded again, from the encoder's zero state (see
+/// the module notes): the coded bits. `Option` for callers that leave
+/// some out.
+fn reencode(bits: &[u8]) -> Vec<Option<u8>> {
     let mut reg = 0u8;
-    let mut coded_errors = 0;
+    let mut out = vec![None; CODED_SYMBOLS];
     for (t, &b) in bits.iter().enumerate() {
         reg = (reg >> 1) | (b << 6);
-        if t >= 6 {
-            coded_errors += (parity(reg & G_Y) != bit(coded[2 * t])) as u32
-                + (parity(reg & G_X) != bit(coded[2 * t + 1])) as u32;
+        out[2 * t] = Some(parity(reg & G_Y));
+        out[2 * t + 1] = Some(parity(reg & G_X));
+    }
+    out
+}
+
+/// Per coded symbol: whether its sign disagrees with `expected`.
+fn disagreements(coded: &[f32], expected: &[Option<u8>]) -> Vec<bool> {
+    coded
+        .iter()
+        .zip(expected)
+        .map(|(&c, e)| e.is_some_and(|e| e != bit(c)))
+        .collect()
+}
+
+/// A row is moved, or turned over, when its data then agrees with the
+/// first pass's bits in this many more symbols (of 160).
+pub const REALIGN_MARGIN: i32 = 24;
+
+/// Each row's start and polarity from its data: the first pass's bits,
+/// encoded again, against the row's 160 data symbols at the shifts either
+/// side of the one the unique word gave, either way up. Returns the rows
+/// changed; `sync`'s counts are made again.
+fn realign(sym: &[f32], sync: &mut Sync, expected: &[Option<u8>]) -> u32 {
+    let mut changed = 0;
+    for i in 0..ROWS {
+        let tx = (23 * i) % ROWS;
+        // Agreements minus disagreements at shift d, upright.
+        let score = |d: i32| -> i32 {
+            let at = tx as i64 * ROW_SYMBOLS as i64 + 2 + i64::from(d);
+            (0..ROW_DATA)
+                .map(|col| {
+                    let k = at + col as i64;
+                    match expected[col * ROWS + i] {
+                        Some(e) if k >= 0 && (k as usize) < sym.len() => {
+                            if bit(sym[k as usize]) == e { 1 } else { -1 }
+                        }
+                        _ => 0,
+                    }
+                })
+                .sum()
+        };
+        let d0 = i32::from(sync.shift[tx]);
+        let now = score(d0) * if sync.inverted[tx] { -1 } else { 1 };
+        let best = (d0 - 1..=d0 + 1)
+            .filter(|d| d.abs() <= MAX_SHIFT)
+            .map(|d| (d, score(d)))
+            .max_by_key(|&(d, sc)| (sc.abs(), -(d - d0).abs()))
+            .expect("a shift");
+        if best.1.abs() >= now + REALIGN_MARGIN {
+            sync.shift[tx] = best.0 as i8;
+            sync.inverted[tx] = best.1 < 0;
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        sync.flips = sync.inverted.windows(2).filter(|w| w[0] != w[1]).count() as u32;
+        sync.shifts = sync.shift.windows(2).filter(|w| w[0] != w[1]).count() as u32;
+    }
+    changed
+}
+
+/// Find the runs inside rows that came in inverted and turn them back:
+/// in each transmitted row, the run of data symbols with the most
+/// disagreements over agreements (the largest-sum run of ±1). Returns the
+/// rows changed.
+fn fix_runs(fixed: &mut [f32], wrong: &[bool]) -> u32 {
+    let mut changed = 0;
+    for i in 0..ROWS {
+        let tx = (23 * i) % ROWS;
+        // Kadane over +1 (disagrees) / −1 (agrees), along the row.
+        let (mut best, mut from, mut to) = (0i32, 0usize, 0usize);
+        let (mut sum, mut start) = (0i32, 0usize);
+        for col in 0..ROW_DATA {
+            sum += if wrong[col * ROWS + i] { 1 } else { -1 };
+            if sum <= 0 {
+                sum = 0;
+                start = col + 1;
+            } else if sum > best {
+                (best, from, to) = (sum, start, col + 1);
+            }
+        }
+        if best >= MIN_RUN_GAIN {
+            let base = tx * ROW_SYMBOLS + 2;
+            for s in &mut fixed[base + from..base + to] {
+                *s = -*s;
+            }
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// One pass: the rows as `sync` places them (and `fixed` if given),
+/// deinterleaved and decoded; the bits, what they encode to, and the
+/// coded symbols that disagree.
+struct Pass {
+    fixed: Vec<f32>,
+    bits: Vec<u8>,
+    expected: Vec<Option<u8>>,
+    wrong: Vec<bool>,
+    errors: usize,
+}
+
+fn pass(fixed: Vec<f32>) -> Pass {
+    let coded = deinterleave(&fixed);
+    let bits = viterbi(&coded);
+    let expected = reencode(&bits);
+    let wrong = disagreements(&coded, &expected);
+    let errors = wrong.iter().filter(|&&w| w).count();
+    Pass {
+        fixed,
+        bits,
+        expected,
+        wrong,
+        errors,
+    }
+}
+
+/// Decode the frame at the start of `sym`, its unique word already found.
+///
+/// Up to three passes. The first pass's decoded bits, encoded again, show
+/// rows that are misplaced (a symbol lost or gained mid-frame) or upside
+/// down, better than the unique word's two symbols a row can: those rows
+/// are placed again and the frame decoded again. Then the same comparison
+/// finds runs inside rows that came in inverted (a 180° jump inside the
+/// row), and they are turned back for a last pass. A pass is kept only if
+/// it disagrees with its own decoded bits less.
+pub fn decode(sym: &[f32], sync: Sync, start: u64) -> Frame {
+    let mut sync = sync;
+    let mut best = pass(rows_put_right(sym, &sync));
+    let mut tried = sync.clone();
+    if realign(sym, &mut tried, &best.expected) > 0 {
+        let p = pass(rows_put_right(sym, &tried));
+        if p.errors < best.errors {
+            (best, sync) = (p, tried);
+        }
+    }
+    let mut fixed = best.fixed.clone();
+    let partial_rows = fix_runs(&mut fixed, &best.wrong);
+    let mut kept_runs = 0;
+    if partial_rows > 0 {
+        let p = pass(fixed);
+        if p.errors < best.errors {
+            best = p;
+            kept_runs = partial_rows;
+        }
+    }
+    let partial_rows = kept_runs;
+    let bits = best.bits;
+    let coded_errors = best.errors as u32;
+    let mut row_errors = [0u16; ROWS];
+    for (k, &w) in best.wrong.iter().enumerate() {
+        if w {
+            row_errors[(23 * (k % ROWS)) % ROWS] += 1;
         }
     }
 
@@ -264,7 +555,9 @@ pub fn decode(sym: &[f32], sync: Sync, start: u64) -> Frame {
     Frame {
         bytes,
         sync,
+        partial_rows,
         coded_errors,
+        row_errors,
         start,
     }
 }
@@ -313,6 +606,21 @@ pub struct Deframer {
     base: u64,
     locked: bool,
     misses: u32,
+    /// Frames missed while following, in all.
+    pub missed: u64,
+    /// The last frame missed while following: where it should have
+    /// started, its unique word's fit there (rows unequal, fit), and its
+    /// channel error rate if it was decoded and refused.
+    pub last_miss: Option<Miss>,
+}
+
+/// A frame not found where it was expected.
+#[derive(Debug, Clone)]
+pub struct Miss {
+    pub start: u64,
+    pub unequal_rows: usize,
+    pub sync: Sync,
+    pub channel_ber: Option<f64>,
 }
 
 /// Symbols either side of the expected start tried while locked.
@@ -333,6 +641,8 @@ impl Deframer {
             base: 0,
             locked: false,
             misses: 0,
+            missed: 0,
+            last_miss: None,
         }
     }
 
@@ -351,15 +661,24 @@ impl Deframer {
                     return;
                 }
                 let best = (0..=2 * TRACK_SLACK)
-                    .filter_map(|k| sync_at(&self.buf[k..]).map(|s| (k, s)))
+                    .filter_map(|k| sync_within(&self.buf[k..], &TRACK).map(|s| (k, s)))
                     .min_by_key(|(k, s)| (s.uw_errors, k.abs_diff(TRACK_SLACK)));
-                match best {
-                    Some((k, s)) => {
+                let found = best.map(|(k, s)| (k, decode(&self.buf[k..], s, self.base + k as u64)));
+                match found {
+                    Some((k, f)) if f.channel_ber() < MAX_TRACK_BER => {
                         self.misses = 0;
-                        out.push(decode(&self.buf[k..], s, self.base + k as u64));
+                        out.push(f);
                         self.advance(k + FRAME_SYMBOLS - TRACK_SLACK);
                     }
-                    None => {
+                    refused => {
+                        let (unequal_rows, sync) = measure(&self.buf[TRACK_SLACK..]);
+                        self.last_miss = Some(Miss {
+                            start: self.base + TRACK_SLACK as u64,
+                            unequal_rows,
+                            sync,
+                            channel_ber: refused.map(|(_, f)| f.channel_ber()),
+                        });
+                        self.missed += 1;
                         self.misses += 1;
                         if self.misses >= MAX_MISSES {
                             self.locked = false;
@@ -429,6 +748,13 @@ mod tests {
         for x in &mut b {
             *x = r.next() as u8;
         }
+        // As on air, the frame ends with the encoder back at zero: the
+        // last byte's coded bits are 0.
+        b[FRAME_BYTES - 1] = if SCRAMBLING[FRAME_BYTES / 4 - 1] == 1 {
+            0xFF
+        } else {
+            0
+        };
         b
     }
 
@@ -479,11 +805,42 @@ mod tests {
         let s = sync_at(&sym).expect("unique word");
         let f = decode(&sym, s, 0);
         assert_eq!(f.bytes, p);
-        assert!(
-            f.coded_errors > 50,
-            "the half row is counted: {}",
-            f.coded_errors
-        );
+        assert_eq!(f.partial_rows, 1, "the half row found");
+        assert_eq!(f.coded_errors, 0, "and put right");
+    }
+
+    #[test]
+    fn phase_slips_inside_rows_with_noise() {
+        // Two jumps inside rows at Es/N0 6 dB: both runs found, and no
+        // other row touched.
+        let p = payload(8);
+        let mut r = Rng(5);
+        let sigma = (0.5 / 10f32.powf(0.6)).sqrt();
+        let mut sym: Vec<f32> = encode(&p).iter().map(|s| s + sigma * r.gauss()).collect();
+        for s in &mut sym[12 * ROW_SYMBOLS + 40..] {
+            *s = -*s;
+        }
+        for s in &mut sym[40 * ROW_SYMBOLS + 120..] {
+            *s = -*s;
+        }
+        let s = sync_at(&sym).expect("unique word");
+        let f = decode(&sym, s, 0);
+        assert_eq!(f.bytes, p);
+        assert_eq!(f.partial_rows, 2);
+    }
+
+    #[test]
+    fn no_runs_found_in_plain_noise() {
+        // Es/N0 3 dB, no jumps: noise alone must not look like a run.
+        for seed in 0..10 {
+            let p = payload(300 + seed);
+            let mut r = Rng(1000 + seed);
+            let sigma = (0.5 / 10f32.powf(0.3)).sqrt();
+            let sym: Vec<f32> = encode(&p).iter().map(|s| s + sigma * r.gauss()).collect();
+            let f = decode(&sym, sync_at(&sym).expect("unique word"), 0);
+            assert_eq!(f.bytes, p);
+            assert_eq!(f.partial_rows, 0, "seed {seed}");
+        }
     }
 
     #[test]
@@ -571,14 +928,82 @@ mod tests {
     }
 
     #[test]
+    fn symbol_lost_inside_a_frame() {
+        // A symbol lost in row 40 (as when the radio drops samples): rows
+        // 41–63 come one symbol early. Met while following frames, so at
+        // the TRACK limits (searching, a third of the rows misplaced fails
+        // the quick test, as it should).
+        let p = payload(9);
+        let mut sym = encode(&p);
+        sym.remove(40 * ROW_SYMBOLS + 77);
+        sym.extend(encode(&payload(10)));
+        let s = sync_within(&sym, &TRACK).expect("unique word");
+        let f = decode(&sym, s, 0);
+        assert_eq!(f.bytes, p);
+        // Row 40 holds the lost symbol: it may go either way.
+        assert_eq!(f.sync.shifts, 1);
+        assert!(f.sync.shift[..40].iter().all(|&d| d == 0));
+        assert!(f.sync.shift[41..].iter().all(|&d| d == -1));
+        assert!(f.coded_errors <= 160, "at most row 40's tail wrong");
+    }
+
+    #[test]
+    fn symbol_gained_inside_a_frame_with_noise() {
+        let p = payload(11);
+        let mut r = Rng(21);
+        let sigma = (0.5 / 10f32.powf(0.6)).sqrt();
+        let mut sym: Vec<f32> = encode(&p).iter().map(|s| s + sigma * r.gauss()).collect();
+        sym.insert(20 * ROW_SYMBOLS + 30, 0.3);
+        sym.extend(encode(&payload(12)));
+        let s = sync_within(&sym, &TRACK).expect("unique word");
+        let f = decode(&sym, s, 0);
+        assert_eq!(f.bytes, p);
+        assert_eq!(f.sync.shifts, 1);
+        assert!(f.sync.shift[..20].iter().all(|&d| d == 0));
+        assert!(f.sync.shift[21..].iter().all(|&d| d == 1));
+    }
+
+    #[test]
+    fn deframer_refuses_noise_where_a_frame_was_due() {
+        // Frames 0 and 1, then a frame's worth of noise, then frames 3–4:
+        // the noise is missed (not decoded as a frame), and the frames
+        // after it are found.
+        let payloads: Vec<_> = (0..5).map(|i| payload(400 + i)).collect();
+        let mut r = Rng(77);
+        let mut stream = Vec::new();
+        for (i, p) in payloads.iter().enumerate() {
+            if i == 2 {
+                stream.extend((0..FRAME_SYMBOLS).map(|_| r.gauss()));
+            } else {
+                stream.extend(encode(p));
+            }
+        }
+        let mut d = Deframer::new();
+        let mut frames = Vec::new();
+        d.push(&stream, &mut frames);
+        d.push(&[0.0; TRACK_SLACK], &mut frames);
+        let found: Vec<_> = frames.iter().map(|f| f.bytes).collect();
+        assert_eq!(found, [payloads[0], payloads[1], payloads[3], payloads[4]]);
+        assert_eq!(d.missed, 1);
+        assert_eq!(
+            d.last_miss.as_ref().unwrap().start,
+            2 * FRAME_SYMBOLS as u64
+        );
+    }
+
+    #[test]
     fn frame_number_and_time() {
         let mut p = payload(6);
         p[2] = 0x1E;
         p[3] = 0xA1;
         let sym = encode(&p);
         let f = decode(&sym, sync_at(&sym).unwrap(), 0);
-        assert_eq!(f.number(), 7841);
+        assert_eq!(f.number(), None, "no Bulletin Board header");
+        p[0] = 0x7D;
+        let sym = encode(&p);
+        let f = decode(&sym, sync_at(&sym).unwrap(), 0);
+        assert_eq!(f.number(), Some(7841));
         // 7841 frames: 18:49:06.24 UTC.
-        assert!((f.time_of_day() - 67746.24).abs() < 1e-6);
+        assert!((Frame::time_of_day(7841) - 67746.24).abs() < 1e-6);
     }
 }

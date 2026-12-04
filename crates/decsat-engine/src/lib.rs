@@ -25,6 +25,7 @@ pub mod radar;
 pub mod radio_mix;
 pub mod rf;
 pub mod spectrum;
+pub mod stdc;
 pub mod streams;
 pub mod superframe;
 pub mod tdma;

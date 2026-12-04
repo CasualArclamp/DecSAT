@@ -519,6 +519,14 @@ impl PskDemod {
         self.pll.freq_cycles() * self.symbol_rate()
     }
 
+    /// Set the carrier loop's noise bandwidth (normalised to the symbol
+    /// rate), in place of the one `new` chose from the symbol rate. A slow
+    /// carrier with a steady frequency (Inmarsat-C's 1200 Bd) slips less in
+    /// a narrower loop.
+    pub fn set_carrier_bandwidth(&mut self, bn_t: f64) {
+        self.pll.set_bandwidth(bn_t);
+    }
+
     /// The input is about to arrive `delta_hz` lower (the down-converter
     /// moved onto the carrier by that much): take it out of the loop's
     /// frequency, so it sees no step.

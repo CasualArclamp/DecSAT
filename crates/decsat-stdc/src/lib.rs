@@ -12,4 +12,4 @@
 
 pub mod frame;
 
-pub use frame::{Deframer, FRAME_BYTES, FRAME_SYMBOLS, Frame, SYMBOL_RATE};
+pub use frame::{Deframer, FRAME_BYTES, FRAME_SYMBOLS, Frame, Miss, SYMBOL_RATE};
