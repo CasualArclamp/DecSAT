@@ -158,6 +158,7 @@ IqSource (HackRF 20 MS/s, or a wideband file)
 | **Inmarsat BGAN forward** | The F80T4.5X-8B bearer (16-QAM, 151.2 kBd, ETSI TS 102 744): real-time carrier/timing/frame sync, ten-level turbo FEC with a re-encode acceptance test, bearer control, IP carving, findings. A port of DecBGAN; needs the free ETSI Annex C tables. See `docs/BGAN.md`. | done (physical layer) |
 | **Inmarsat Classic Aero** | *(2026-11-19, asked for by Rory.)* DecAero's receiver on a VFO: `decsat-engine/src/aero.rs` runs DecAero's channel worker (`decaero-engine::channel::run`, a git dependency pinned to a DecAero commit, so there is one copy of the code; since 2026-11-19 commit 966fe8b, which adds the post-filter on 21000 bit/s speech that Rory asked for, not yet in a DecAero release) on the VFO's baseband on a thread of its own, turns its events into log lines, plays its voice through the app's player and keeps the figures for the card. Rory's choices: one decoder that names the channel itself (P 600/1200/10500, R/T bursts, C 8400/21000), VFOs placed by hand (voice assignments are logged, not followed), and the card is the DVB card with Aero's figures in its places: the margin and the Es/N0 bar ticked where the code gives up. Measured on DecAero's recordings, played `--fast`: P 1200 348 good signal units (DecAero 342), P 600 168 (168), P 10500 2720; the 21000 bit/s call decodes with +3.6 dB margin mid-call. A VFO under 4 kHz (less than 9 kS/s of IQ) names a slow channel but never locks: the card says to widen it. The voice is played through the app's own resampler, which needed no change for 8 kHz speech: measured flat to 3 kHz, −0.5 dB at 3.4 kHz, images about 4 kHz at −71 dB or lower (a test holds it). Not done: following assignments, an aircraft list, call recordings (the log goes to a text file on Record). | done |
 | **Inmarsat GMR-2+** | *(2026-11-23, asked for by Rory.)* The IsatPhone network's 50 kHz forward control carriers on a VFO: `decsat-engine/src/gmr2/` (`mod.rs` demodulator and session, `code.rs` the block codes, `si.rs` the System Information). The coding is measured, not specified (research notes `research_notes/gmr2/NOTES.md`): tail-biting rate-1/3 K = 9 (575/623/727), punctured, interleaved, Walsh-32 with a 4-word scrambler that cancels in word pairs, so each block is a GF(2) solve done once at start; the S-SCH carries 25 bits + the 05.003 CRC10, the broadcast block 184 bits + the 05.003 Fire code. Demodulator after the notes' Python: RRC 0.35 at 4 samples a bit, runs gated on power, carrier from the squared signal's lines at 2fc ± Rb/2 (bit-spaced squaring fails on OQPSK: the other rail is mid-transition), timing and phase by the most-on-one-axis measure in 200-bit pieces. Rory's choices: 50 kHz carriers only, card only (no GSMTAP or log file), the compact Aero-style card (mockup 1 of 5), and a constellation (rail pairs, four clusters). Measured on the channel 88 recording, `--fast`: sync 203/204, broadcast 407/410, 1 % CPU of one core live. Not done: the frames 19–25 high-margin sync's own 40-bit code (unknown), the 200 kHz full-rate carriers, the beam map's corner coding. | done |
+| **Inmarsat-C (STD-C)** | *(2026-12-04, planned.)* The forward channels of the Inmarsat-C store-and-forward service on a VFO: the NCS common channel and the LES TDMs (1200 Bd BPSK, 8.64 s frames). Frames, packets and their checksums, the signalling in words, messages put back together per logical channel and EGC (SafetyNET/FleetNET) messages per sequence number, and every message's bytes kept whole and classified: IA5, ITA2, 8-bit text, known binary formats, or high-entropy (likely encrypted or compressed). Identify names the carriers, so `decsat scan --decode` finds and decodes them without help. See §3f. | planned |
 | **IQ recorder** | That VFO's narrowband IQ to a file | M1 |
 | **Spectrum only** | Zoomed spectrum, level, occupied bandwidth; no decode | done |
 
@@ -366,6 +367,333 @@ QO-100; a binary block shows as hex).
 Mono WAV files read as a real signal (Q = 0), so a WebSDR's audio opens as
 a capture.
 
+## 3f. Inmarsat-C (STD-C)
+
+*Planned 2026-12-04; nothing is built yet.* Asked for with these
+requirements: decode Inmarsat-C messages, detect encrypted content,
+decode ITA2 and any other encoding a message may use, and find and decode
+the carriers without help (`decsat scan FILE --decode`; added the same
+day).
+
+The reason for writing our own decoder is SatDump's (`inmarsat_std_c`,
+which decodes these carriers today). It turns message bytes into text in a
+way that loses them, so ITA2 and binary messages come out about half
+destroyed and cannot be repaired from its output (see *What SatDump gets
+wrong* below).
+
+### Scope
+
+- **Received:** the forward (shore to ship) carriers in L band, about
+  1537–1545 MHz. Two kinds have the same format: the **NCS common
+  channel** (signalling, announcements and EGC broadcasts for the ocean
+  region; AOR-E's at 1541.450 MHz) and the **LES TDMs** (each land earth
+  station's carrier, with messages to ships; LES 112 Burum at 1539.505 MHz,
+  LES 104 Telenor at 1539.595 MHz).
+- **Not received:** the ship-to-shore channels. They are on the 1.6 GHz
+  uplink and cannot be heard from the ground. Messages *from* ships appear
+  only when an LES relays them (as e-mail replies, confirmations and so on).
+- **One VFO per carrier**, placed by hand, or by `decsat scan --decode`
+  on each carrier that Identify names as Inmarsat-C (see *Detection*).
+  Following announcements to another carrier is not planned: the
+  announcement comes at least a frame before the data, but a second VFO on
+  the LES's TDM is simpler and misses nothing.
+
+### What can be reused
+
+| Need | In DecSAT already | To check |
+|---|---|---|
+| K = 7, rate ½ Viterbi | `decsat-modem::conv::Viterbi` (G1 = 171₈, G2 = 133₈, newest bit at bit 6) | SatDump gives the generators as 109 and 79 (155₈ and 117₈). Reversing their 7 bits gives 133₈ and 171₈, so it is probably the same code in the opposite register order. Confirm on a recording: a frame decodes or it does not. |
+| 1200 Bd BPSK demodulator | `decsat-engine::psk` (generic PSK), Aero's A-BPSK receiver (600/1200 bit/s, through DecAero) | Roll-off and filtering of STD-C are not known to us. The carriers measure about 2.0 kHz wide at 1200.08 Bd, so measure the roll-off from a recording. |
+| A VFO decoder with a card, CLI and remote | The GMR-2+ decoder: `DecoderKind`, its view and session in `vfo.rs`, a card in the GUI, `--decoder` in the CLI, the messages in `decsat-remote` | — |
+
+### Physical and frame layer
+
+From SatDump's `plugins/inmarsat_support/stdc/` (GPL-3.0, as DecSAT; its
+sync word is credited to Scytale-C). To be confirmed on our recordings
+before it is trusted.
+
+- **Carrier:** BPSK, 1200 symbols/s. Measured 1200.08 Bd on AOR-E
+  carriers (2026-11-11), each about +1 kHz from the 5 kHz grid (our tuning
+  error).
+- **Frame:** 10368 symbols = 8.64 s. 64 rows of 162 symbols. The first two
+  symbols of each row are both the same bit of a 64-bit unique word.
+  Valid if more than 120 of the 128 match. The 180° phase ambiguity of BPSK
+  is settled by the sign of the match: an inverted match means invert the
+  frame.
+- **Interleaver:** the rows are permuted, row *i* coming from input row
+  (23·*i*) mod 64. Then the 64 × 160 data symbols are read column by
+  column.
+- **Code:** rate ½, K = 7 (see the table above). 10240 coded symbols give
+  5120 bits.
+- **Descrambler:** each 4-byte group *i* (0–159) has its bytes
+  bit-reversed, then XORed with 0xFF where a 160-entry table has a 1.
+  SatDump keeps the table, not a generator. If a short LFSR produces it, we
+  should find and document the LFSR; if not, the table is copied with
+  credit.
+- **Result:** 640 bytes a frame. Bytes 2–3 are the frame number
+  (big-endian), 10000 frames a day, so frame × 8.64 s is the time of day
+  **on the satellite's clock**. Use it for times, not the PC's clock
+  (SatDump uses the PC's clock, which is wrong for a recording).
+
+### Packet layer
+
+- **Framing:** a 640-byte frame holds packets end to end. A 0x00 header
+  byte ends the frame. The header gives the type and length:
+  - Short (`0xxx xxxx`): type is bits 6–4, length is the low nibble + 1.
+  - Medium (`10xx xxxx`): type is the low 6 bits, length is byte 1 + 2.
+  - Long (`11xx xxxx`): type is the low 6 bits, length is bytes 1–2 + 3.
+
+  The length counts the whole packet, including the header and the
+  checksum.
+- **Checksum:** the last two bytes, a Fletcher-like sum: C0 += B; C1 += C0
+  over the packet, with the two checksum bytes taken as 0. The checksum is
+  (C0 − C1) followed by (C1 − 2·C0). A sent checksum of 0 means "none".
+- **A bad packet does not end the frame.** SatDump stops at the first bad
+  checksum. We skip the packet by its length and go on, if that length
+  stays inside the frame. A bad header still ends the frame: its length
+  cannot be trusted.
+- **Types** (SatDump's list): Acknowledgement Request 0x00, Announcement
+  0x01, Logical Channel Clear 0x02 and Assignment 0x03, LES TDM Channel
+  Descriptor 0x04, Network Monitor 0x05, Signalling Channel 0x06, Bulletin
+  Board 0x07, Acknowledgement 0x10, Distress Alert Ack 0x11,
+  Login/Logout Ack 0x12/0x13, LES Forced Clear 0x19, Enhanced Data Report
+  Ack 0x1A, Distress Test Request 0x20, Area/Group/Individual Poll
+  0x21–0x23, Mobile-to-Base/Mobile-to-Mobile Poll 0x24/0x25,
+  Confirmation 0x28, Message Status 0x29, **Message Data 0x2A**, Network
+  Update 0x2B, Request Status 0x2C, Test Result 0x2D, **EGC** single
+  header 0x30 and double header 0x31/0x32, and **Multiframe** start and
+  continue 0x3D/0x3E (a packet larger than a frame, put back together and
+  parsed again). An unknown type is shown in hex with its length, not
+  dropped.
+- **Fields SatDump is known to misdecode** (from our notes of 2026-11-11):
+  short Login Acknowledgements (length 9) parsed as long station lists,
+  Network Update frequencies, the Confirmation non-delivery code, and
+  announced frequencies 0.5 MHz high. Each of these must be checked
+  against the specification or a recording, not copied.
+
+### Messages
+
+- **Message Data (0x2A)** is put back together per **LES and logical
+  channel**, in packet sequence order. Gaps in the sequence are recorded
+  and shown, not glued over. A message is done when its announced packet
+  count has arrived, or after a timeout counted in frames, or at the end
+  of a file. Nothing is thrown away at the end of a recording (SatDump
+  loses every message still pending).
+- **The Announcement (0x01)** gives the presentation code, priority,
+  service and packet count for a ship, LES and logical channel. It is sent
+  on the NCS, so it links to a message only when both carriers are
+  decoded. The decoder keeps announcements from every VFO in one table, so
+  a message on an LES VFO can be matched to its announcement on the NCS
+  VFO.
+- **EGC** (0x30, 0x31 + 0x32) is put back together per message sequence
+  number, with duplicates (EGC repeats) dropped. Single-header EGC is
+  included (SatDump never assembles it). The EGC header gives the
+  service, priority, area or group address and presentation.
+- **Raw bytes are always kept.** The JSON record of each message has its
+  bytes in hex along with any decoded text. The text is never the only
+  copy.
+
+### Content: what each message is
+
+This is where the requirements are met. Each message goes through these
+steps in order, and the result is reported with the evidence for it, not
+as a bare label.
+
+1. **The announced presentation code**, when an announcement was seen.
+   Seen in our captures: **0** (IA5), **6** (two Store and Forward
+   announcements for LES 112, which sends ITA2 messages) and **7** (data:
+   every Message Performance Verification test, and the LES 104 channels).
+   The names are our reading and need confirming against the
+   specification. The code is a hint, not the answer.
+2. **IA5 / 7-bit ASCII**, with bit 7 either zero or a parity bit. The
+   parity (even or odd) is found per message and checked, and failures are
+   counted. EGC text uses bit 7 for parity (notes of 2026-11-11). Unlike
+   SatDump, every printable character is kept: SatDump turns `$` and space
+   into spaces and cuts the last character of every message.
+3. **ITA2** (5-bit Baudot, letters and figures shifts). Packed five bits
+   to a character, **least significant bit first**, starting at bit 0 of
+   byte 0. This was found on LES 112's messages that SatDump shows as
+   starting "H0I " (2026-12-03). The other packings (MSB first, other
+   start bits) are tried too, and the best is chosen by letter and word
+   statistics. Known plaintext checks the choice: LES 112 starts each
+   message with its own header (`NL BURUM LES  3-DEC-2026 18:37:53 064217`
+   in its IA5 messages), and the ITA2 messages decode to the same header.
+4. **8-bit text**: UTF-8 if it is valid, otherwise ISO 8859-1. Messages in
+   Spanish and Turkish are on the air.
+5. **Known binary formats**: the distress alert and data-report position
+   formats (from the specification, when we have it); file signatures (zip,
+   gzip, zlib, PDF, PNG, JPEG), decompressed or saved as files where
+   possible; MIME and base64 inside text.
+6. **Repeated structure**: a fixed header seen across many messages of
+   one LES, kept in a table. The first entry is LES 104's `45 30 10 00`:
+   always 20 bytes (the header and 16 bytes that look random), only on
+   LES 104, the same logical channel every 17 frames (146.9 s) for 2–8
+   times, then another channel (2026-12-03, 52 messages).
+7. **High entropy → "likely encrypted or compressed"**, with a
+   confidence level. Entropy alone means little on 16 bytes, so the
+   evidence is combined: entropy against the expected value for random
+   bytes of that length, a body length that is a multiple of 8 or 16 (the
+   block size of a block cipher), no compression signature, and the same
+   header with a different random-looking body each time. Encryption cannot
+   be proven from the bytes, and the card says so: "high entropy, likely
+   encrypted (16-byte body, fixed header, 52 seen)".
+
+Every step has unit tests on bytes from our captures, and a test set of
+messages with a known answer (text from SatDump where SatDump did not lose
+anything, the hand decode of the ITA2 messages).
+
+### What SatDump gets wrong (and we must not)
+
+From reading its source (2026-12-04), so that each has a test here:
+
+- Bytes ≥ 0x80 in the data path become spaces; in the IA5 path `$` and
+  space become spaces. About half of every binary or ITA2 message is lost
+  in its JSON.
+- The last character of every non-EGC message is cut off.
+- Messages are judged binary by searching for certain control characters.
+  The announced presentation code is never used.
+- Pending messages are lost at the end of a stream, and EGC messages that
+  end without a closing packet are released only at the end.
+- One bad checksum ends the frame.
+- The sync search goes on symbol by symbol after a match, so one frame can
+  be found at neighbouring positions.
+- Times come from the PC's clock.
+- On our 89 s recording of 2026-11-11, SatDump decoded only 3 of about 10
+  frames of LES 112 and none of four other carriers, although those
+  frames were nearly perfect (126–128 of 128 sync symbols). Decoding every
+  frame of those recordings is the first test of our demodulator.
+
+### Output
+
+- **Card:** the compact Aero/GMR-2+ style. It shows the carrier (NCS or
+  LES TDM, the LES's name from its Bulletin Board), Es/N0 and margin,
+  frames found and decoded, packets with good and bad checksums, messages
+  and EGC, and the newest lines of the log.
+- **Log:** one line a packet, in words.
+- **Record:** one JSON record per packet and per message (the raw bytes in
+  hex, the decoded fields, the classification with its evidence). A
+  `--stdc-out DIR` in the CLI writes the same. A SatDump-like layout (a
+  folder per packet type) is not planned: one JSON Lines file per VFO is
+  easier to search with `jq`.
+- **CLI:** `decsat decode FILE --decoder stdc --offset HZ --bandwidth 5000`.
+
+### Detection (Identify and `decsat scan`)
+
+Required: `decsat scan FILE --decode` finds every Inmarsat-C carrier in a
+capture, names it, runs the decoder on it and reports what each one
+carried. `--only stdc --out DIR` keeps the JSON of each carrier. The
+Identify VFO in the GUI names the carriers the same way.
+
+**What happens today** (`decsat scan` from `main`, 2026-12-04):
+
+- On the 625 kS/s recording, the carrier list finds all seven LES TDMs at
+  about 20 dB. Identify measures LES 112 (+6 kHz) right, 1.2 kS/s, and
+  sees its frame ("repeats every 156 symbols"). It measures the other six
+  (+96 to +176 kHz) at **3.6 kS/s**, three times the true rate, and names
+  a bogus "convolutional code K = 2". Their "repeats every 486–488
+  symbols" is 3 × 162: the frame's rows, seen at the wrong rate.
+- On the 78 kS/s LES 112 recording, the one carrier is **split in two**
+  (−0.3 and +0.4 kHz), and each half is called "too narrow" at 1.7 and
+  2.0 kS/s.
+- Each TDM's sidelobes, about ±1.9 kHz away and 7 dB up, are listed as
+  carriers of their own.
+- `decoders_for` (`apps/decsat-cli`) maps no Inmarsat carrier but BGAN to
+  a decoder. Aero and GMR-2+ are not found without help either.
+
+**What is needed:**
+
+1. **The symbol rate of narrow carriers.** Identify must measure 1200 Bd
+   on every TDM, and the carrier list must give one carrier, as wide as
+   the signal, for each. The cause of the 3× error and of the split is not
+   known yet. It is found first, because the test below needs the right
+   rate. Every narrow carrier gains from the fix, not only Inmarsat-C.
+2. **The Inmarsat-C test, step 7c of Identify**, after BGAN's 7b and made
+   the same way: the decoder's own acquisition test, so what Identify
+   finds the decoder locks to. Run on BPSK within 2 % of 1200 Bd. It looks
+   for rows of 162 symbols whose first two symbols are equal, and matches
+   their sequence against a stretch of the 64-bit unique word (either
+   sign, for the phase ambiguity). About 20 rows (2.7 s) is evidence
+   enough: 20 unique-word bits, each sent twice, is 40 symbols, matched by
+   chance once in 10¹² at one alignment, or about once in 10⁸ over all
+   the alignments tried (162 offsets × 64 unique-word positions × 2
+   signs). Identify already listens to more than a frame (8.64 s) at this
+   rate. The hint says "Inmarsat-C (STD-C) TDM, the STD-C decoder reads
+   it". Whether it is the NCS or an LES TDM is shown only once the
+   decoder has read a Bulletin Board.
+3. **The CLI:** `names_stdc()` beside `names_bgan()`, `decoders_for` maps
+   it to `DecoderKind::Stdc`, `stdc` is accepted by `--only`, and the
+   scan's report gives each carrier's frames, packets, messages and EGC,
+   and the LES's name.
+4. **The sidelobe carriers** stay in the list (no decoder is run on them),
+   unless the fix to the carrier list removes them. This is a matter of a
+   tidy list, not of a missed carrier, and comes after the rest.
+
+**Done when:** `decsat scan --decode` on the 625 kS/s recording names
+every LES TDM in it as Inmarsat-C and decodes frames on each, and on the
+78 kS/s recordings names LES 112 and the NCS, with no other carrier named
+Inmarsat-C. A synthetic STD-C carrier (from our own encoder, like BGAN's
+`bgan_signal` test) holds the test in CI, with a BPSK carrier at 1200 Bd
+that has no unique word as the case it must not name.
+
+### Where the code goes (proposed)
+
+- `crates/decsat-stdc`, a new crate like `decsat-bgan`: the frame layer
+  (deinterleave, Viterbi through `decsat-modem::conv`, descramble), packets,
+  messages, EGC and the content classifier. No engine or DSP dependency, so
+  it can be tested on bytes and symbols alone.
+- `crates/decsat-engine/src/stdc.rs`: the demodulator (resample to a few
+  samples a symbol, RRC, carrier from the squared signal, timing, soft
+  symbols), the unique-word search and the session that feeds the crate.
+- `decsat-stdc::detect_symbols`, called from `decsat-engine::identify` as
+  step 7c; `names_stdc` and the `decoders_for` entry in `decsat-cli`.
+- The GUI card, CLI flag and remote messages as for GMR-2+.
+
+### Test data
+
+- GQRX recordings in cf32: `gqrx_20261111_184814_1539500000_625000_fc.raw`
+  (seven LES TDMs, 89 s), `gqrx_20261113_160852_1539505800_78125_fc.raw`
+  (LES 112) and `gqrx_20261113_160032_1541450000_78125_fc.raw` (the NCS).
+  They are kept outside the repository.
+- SatDump's JSON from the same carriers, as a check for the packet layer:
+  every packet SatDump decodes, we must decode with the same fields
+  (except where SatDump is known wrong, above).
+
+### Order of work
+
+1. Frame layer on symbols: sync, deinterleave, Viterbi, descramble, frame
+   number. Done when the frames SatDump decodes from the LES 112 recording
+   come out the same here, and the code and scrambler questions above are
+   answered.
+2. Demodulator and the VFO decoder: done when every frame of the
+   recordings above decodes, and the 1541.450 MHz NCS decodes live.
+3. Detection: the narrow-carrier rate fix, Identify's step 7c and
+   `decsat scan --decode` (see *Detection* for when it is done).
+4. Packets, signalling in words, the card and Record.
+5. Messages and EGC.
+6. The content classifier, with its test set.
+7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),
+   features table, STATUS.
+
+### Open questions
+
+- The specification. Inmarsat's SDM for Inmarsat-C is not public. Field
+  meanings come from SatDump and Scytale-C, and are checked on recordings.
+  The presentation code names (0, 6, 7) and the binary position formats
+  need a source.
+- The register order of the convolutional code, and whether the
+  scrambling table comes from a generator (above).
+- Why Identify measures most TDMs at 3 × 1200 Bd, and why the carrier list
+  splits a lone TDM in two (*Detection*).
+- What LES 104's `45 30 10 00` messages are.
+
+### Legal note
+
+The LES TDMs carry private traffic to individual ships. EGC broadcasts
+(SafetyNET) are public, but many countries forbid using or disclosing the
+contents of private radio communications (the US Communications Act §605,
+the UK Wireless Telegraphy Act 2006). The manual page will say so, as for
+the other decoders that can show private traffic.
+
 ## 4. Workspace layout
 
 Cargo workspace `decsat`, modelled on DecDRM.
@@ -543,6 +871,7 @@ After BBFRAMEs exist, GS-mode payload is GSE. Implement:
 - **T — TDMA** *(2026-10-14, §3c)*: T1 analyser (bursts, layout, slots, frame, terminals) and T2 per-burst demodulation through the layout — done, on the live IS-19 group; T3 payload decoding next.
 - **N — network IQ** *(2026-11-03, copied from DecLAB's `declab_io::net`)*: `decsat_io::net`, raw IQ over TCP (connect or listen) or UDP, so radios DecSAT has no driver for come in through the program that drives them (the user's SDRplay RSPduo, through SDR++'s IQ Exporter). int8/int16/int32 scaled as SDR++ scales them; rtl_tcp recognised from its `RTL0` header and tuned through `NetIqControl::tune` (DecSAT's `IqSource` has no retune). The stream carries no rate or frequency: the GUI's *Network IQ* window takes the rate, the sender's frequency and the LNB LO; `describe()` shows the rate measured after 2 s. While nothing arrives a read returns 256 samples of silence every 100 ms, so the engine never blocks. The wideband sweep refuses it (DecSAT cannot tune the sender). `decsat decode --net URL --iq TYPE --rate HZ`. Checked on the simulated DVB-S carrier over TCP: QPSK 3/4 locks at Es/N0 14.2 dB, as from the file (14.1).
 - **N2 — SDR++ server** *(2026-12-03)*: `decsat_io::sdrpp`, a client for `sdrpp --server` (its protocol read from SDR++'s `server.cpp`, `sdrpp_server_client.cpp` and `smgui.cpp`, GPL-3.0). Two parts: `SdrppControl` is the connection (rate, tuning, the server's menu as a list of widgets, set by label) and `SdrppSource` is the started radio, so the menu can be set while the radio is stopped, which is when most SDR++ sources allow a change of source or rate. Every menu action asks for the menu back (SDR++ does so only for marked widgets): the GUI then shows what the server made of the value. A source keeps its start rate; the GUI starts a new one when the server's rate changes. Zstandard through the `zstd` crate that `decsat-remote` already brings in. The wideband sweep refuses it. Not offered by `decsat-server`. `decsat decode --sdrpp HOST [--sdrpp-mhz F] [--sdrpp-set LABEL=VALUE]`. Checked against SDR++ on the same machine (its Network source fed by `net_send`): the 32APSK carrier of `tests/decdvb-scene_8Msps.cs8` locks as int16, as int8 and as float32 with Zstandard.
+- **C — Inmarsat-C** *(planned 2026-12-04, §3f)*: the STD-C forward channels (NCS common channel and LES TDMs) on a VFO: frame layer, demodulator, detection by Identify and `decsat scan --decode`, packets, messages and EGC, and the content classifier (IA5, ITA2, 8-bit text, binary formats, likely encrypted), in that order.
 - **M7 — GUI polish + release**: stream table, ACM timeline, per-MODCOD constellation, throughput; portable exe + first public release.
 
 ## 10. Testing
