@@ -4145,9 +4145,11 @@ fn uw_field(ui: &mut Ui, text: &mut String) {
                 Or type the modem's UW: hex (F50B8, 0xF50B8) or bits (0b1111…),                 8 to 32 bits, MSB first. It is looked for under every phase rotation.";
     let r = ui.add(edit);
     match parsed {
-        Err(e) if !empty => r.on_hover_text(format!("{e}
+        Err(e) if !empty => r.on_hover_text(format!(
+            "{e}
 
-{help}")),
+{help}"
+        )),
         _ => r.on_hover_text(help),
     };
 }

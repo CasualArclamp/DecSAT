@@ -668,7 +668,13 @@ impl Uw {
             format!("0x{:0w$X} ({} bits)", self.bits, self.len, w = self.len / 4)
         } else {
             let b: String = (0..self.len)
-                .map(|i| if (self.bits >> (self.len - 1 - i)) & 1 == 1 { '1' } else { '0' })
+                .map(|i| {
+                    if (self.bits >> (self.len - 1 - i)) & 1 == 1 {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
                 .collect();
             format!("{b} ({} bits)", self.len)
         }
@@ -679,7 +685,10 @@ impl Uw {
 /// bits (`0b1111…`, or 8 or more of only 0 and 1). Spaces and `_` are
 /// ignored. 8 to 32 bits.
 pub fn parse_uw(text: &str) -> Result<Uw, String> {
-    let t: String = text.chars().filter(|c| !c.is_whitespace() && *c != '_').collect();
+    let t: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_')
+        .collect();
     let lower = t.to_ascii_lowercase();
     let (digits, radix) = if let Some(b) = lower.strip_prefix("0b") {
         (b.to_string(), 2)
@@ -690,7 +699,11 @@ pub fn parse_uw(text: &str) -> Result<Uw, String> {
     } else {
         (lower.clone(), 16)
     };
-    let len = if radix == 2 { digits.len() } else { 4 * digits.len() };
+    let len = if radix == 2 {
+        digits.len()
+    } else {
+        4 * digits.len()
+    };
     if !(8..=32).contains(&len) {
         return Err(format!("a UW is 8 to 32 bits; \"{text}\" is {len}"));
     }
@@ -1589,16 +1602,54 @@ pub(crate) mod tests {
 
     #[test]
     fn reads_a_uw_as_hex_or_bits() {
-        assert_eq!(parse_uw("F50B8"), Ok(Uw { bits: 0xF_50B8, len: 20 }));
-        assert_eq!(parse_uw("0xf8dd 4258"), Ok(Uw { bits: 0xF8DD_4258, len: 32 }));
-        assert_eq!(parse_uw("0b1011_0011_1"), Ok(Uw { bits: 0b1_0110_0111, len: 9 }));
-        assert_eq!(parse_uw("10110011"), Ok(Uw { bits: 0b1011_0011, len: 8 }));
+        assert_eq!(
+            parse_uw("F50B8"),
+            Ok(Uw {
+                bits: 0xF_50B8,
+                len: 20
+            })
+        );
+        assert_eq!(
+            parse_uw("0xf8dd 4258"),
+            Ok(Uw {
+                bits: 0xF8DD_4258,
+                len: 32
+            })
+        );
+        assert_eq!(
+            parse_uw("0b1011_0011_1"),
+            Ok(Uw {
+                bits: 0b1_0110_0111,
+                len: 9
+            })
+        );
+        assert_eq!(
+            parse_uw("10110011"),
+            Ok(Uw {
+                bits: 0b1011_0011,
+                len: 8
+            })
+        );
         assert!(parse_uw("F5A").is_ok());
         assert!(parse_uw("F").is_err(), "too short");
         assert!(parse_uw("123456789").is_err(), "too long");
         assert!(parse_uw("XYZ123").is_err());
-        assert_eq!(Uw { bits: 0xF_50B8, len: 20 }.describe(), "0xF50B8 (20 bits)");
-        assert_eq!(Uw { bits: 0b101, len: 9 }.describe(), "000000101 (9 bits)");
+        assert_eq!(
+            Uw {
+                bits: 0xF_50B8,
+                len: 20
+            }
+            .describe(),
+            "0xF50B8 (20 bits)"
+        );
+        assert_eq!(
+            Uw {
+                bits: 0b101,
+                len: 9
+            }
+            .describe(),
+            "000000101 (9 bits)"
+        );
     }
 
     /// `n` frames of the test structure with `uw` in place of the
@@ -1630,7 +1681,16 @@ pub(crate) mod tests {
     /// (the frame then 4 bits longer), under a turn and a mirror image.
     #[test]
     fn decodes_with_a_uw_the_user_sets() {
-        for uw in [Uw { bits: 0xA_3C5E, len: 20 }, Uw { bits: 0x9D_2E61, len: 24 }] {
+        for uw in [
+            Uw {
+                bits: 0xA_3C5E,
+                len: 20,
+            },
+            Uw {
+                bits: 0x9D_2E61,
+                len: 24,
+            },
+        ] {
             let (bits, sent) = frames_with_uw(uw, 16, 3);
             let sym = on_air(&bits, Modulation::Qpsk, 9.0, Iq::new(0.0, 1.0), true);
             // Not found with the standard UW…
@@ -1647,7 +1707,12 @@ pub(crate) mod tests {
             for c in sym.chunks(1000) {
                 rx.push(c, &mut out);
             }
-            assert!(right(&out, &sent) >= 12, "{} frames: {:?}", out.len(), rx.stats);
+            assert!(
+                right(&out, &sent) >= 12,
+                "{} frames: {:?}",
+                out.len(),
+                rx.stats
+            );
             assert_eq!(rx.frame_bits(), BLOCK + uw.len);
         }
     }
@@ -1656,7 +1721,10 @@ pub(crate) mod tests {
     /// under each orientation in turn until the frames decode.
     #[test]
     fn finds_an_unknown_uw_blind() {
-        let uw = Uw { bits: 0x6_E1D3, len: 20 };
+        let uw = Uw {
+            bits: 0x6_E1D3,
+            len: 20,
+        };
         for (turn, conj) in [(Iq::new(1.0, 0.0), false), (Iq::new(-1.0, 0.0), true)] {
             let (bits, sent) = frames_with_uw(uw, 240, 11);
             let sym = on_air(&bits, Modulation::Qpsk, 9.0, turn, conj);
@@ -1672,13 +1740,17 @@ pub(crate) mod tests {
                 "{s:?}"
             );
             assert_eq!(s.code, Some(Code::Tpc2964));
-            assert_eq!(s.structure.as_deref(), Some(Structure::TEST.describe().as_str()));
+            assert_eq!(
+                s.structure.as_deref(),
+                Some(Structure::TEST.describe().as_str())
+            );
             // Frames come out once a candidate decodes; nearly all right.
-            let ok = out
-                .iter()
-                .filter(|f| sent.iter().any(|d| d == *f))
-                .count();
-            assert!(ok >= 100 && ok + 2 >= out.len(), "{ok} of {}: {s:?}", out.len());
+            let ok = out.iter().filter(|f| sent.iter().any(|d| d == *f)).count();
+            assert!(
+                ok >= 100 && ok + 2 >= out.len(),
+                "{ok} of {}: {s:?}",
+                out.len()
+            );
         }
         // Without the blind search, nothing.
         let (bits, _) = frames_with_uw(uw, 40, 11);
