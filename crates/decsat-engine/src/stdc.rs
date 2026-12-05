@@ -493,8 +493,12 @@ impl StdcSession {
                 station,
                 ..
             } = &fields
-                && p.check != packet::Check::Bad
+                && p.check == packet::Check::Good
             {
+                // Its checksum good, not just not bad: in a fade on the
+                // air (2026-12-05), a damaged one whose checksum bytes
+                // were 0 ("none sent") named an LES TDM "reserved 0".
+                // Every real one of 9375 had its checksum.
                 let v = &mut self.view;
                 // "NCS 144", not "NCS 144 NCS".
                 let label = if station.name() == Some("NCS") {

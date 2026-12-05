@@ -54,7 +54,8 @@ pub struct Announced {
     pub sub_address: u8,
     pub presentation: u8,
     pub packets: u8,
-    /// Bytes in the last packet.
+    /// Bytes in the last packet; for ITA2 (presentation 6), its 5-bit
+    /// characters (see [`last_count`]).
     pub last_count: u8,
     /// The NCS frame it came in.
     pub frame: Option<u16>,
@@ -621,6 +622,18 @@ fn announcement<'a>(p: &Pending, ann: &'a Announcements) -> Option<&'a Announced
     ann.find(p.station.number(), p.channel, p.first_frame)
 }
 
+/// What an announcement's last count counts in a last packet of `bytes`
+/// bytes: bytes, or for ITA2 (presentation 6) its 5-bit characters. Seen
+/// on the air 2026-12-05: 18 ITA2 messages of 90 minutes, each announced
+/// with ⌊bytes × 8 / 5⌋ (21 bytes, 33).
+pub fn last_count(bytes: usize, presentation: u8) -> usize {
+    if presentation == 6 {
+        bytes * 8 / 5
+    } else {
+        bytes
+    }
+}
+
 fn direct_message(p: &Pending, ann: &Announcements, closed: Closed) -> Message {
     let a = announcement(p, ann).cloned();
     let highest = p.parts.keys().next_back().copied().unwrap_or(0);
@@ -631,10 +644,15 @@ fn direct_message(p: &Pending, ann: &Announcements, closed: Closed) -> Message {
     let mut notes = Vec::new();
     if let Some(a) = &a
         && let Some(last) = p.parts.get(&a.packets)
-        && last.len() != usize::from(a.last_count)
+        && last_count(last.len(), a.presentation) != usize::from(a.last_count)
     {
+        let ita2 = if a.presentation == 6 {
+            format!(" ({} ITA2 characters)", last_count(last.len(), 6))
+        } else {
+            String::new()
+        };
         notes.push(format!(
-            "last packet {} bytes, announced {}",
+            "last packet {} bytes{ita2}, announced {}",
             last.len(),
             a.last_count
         ));
@@ -817,6 +835,31 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].closed, Closed::EndOfStream);
         assert_eq!(out[0].bytes, b"LAST");
+    }
+
+    /// ITA2 (presentation 6): the last count is of 5-bit characters, as
+    /// on the air (21 bytes announced as 33).
+    #[test]
+    fn an_ita2_last_count_is_of_characters() {
+        let mut ann = Announcements::new();
+        let mut a6 = announcement(21, 1, 33, 100);
+        a6.presentation = 6;
+        ann.add(a6.clone());
+        let mut a = Assembler::new();
+        let mut out = Vec::new();
+        a.packet(&data(21, 1, &[0x55; 21]), Some(105), 0.0, &ann, &mut out);
+        assert!(out[0].notes.is_empty(), "{:?}", out[0].notes);
+        assert!(out[0].complete());
+        // Short of what was announced: said in characters too.
+        let mut ann = Announcements::new();
+        a6.logical_channel = 22;
+        ann.add(a6);
+        let mut out = Vec::new();
+        a.packet(&data(22, 1, &[0x55; 19]), Some(105), 1.0, &ann, &mut out);
+        assert_eq!(
+            out[0].notes,
+            ["last packet 19 bytes (30 ITA2 characters), announced 33"]
+        );
     }
 
     #[test]

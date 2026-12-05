@@ -184,7 +184,8 @@ impl Content {
 pub struct Hints {
     /// The LES it came from.
     pub station: Option<u16>,
-    /// The announced presentation code: 0 IA5, 7 data seen on the air.
+    /// The announced presentation code: 0 IA5, 6 ITA2, 7 data seen on the
+    /// air.
     pub presentation: Option<u8>,
 }
 
@@ -237,6 +238,7 @@ impl Classifier {
                 "announced presentation {p}{}",
                 match p {
                     0 => " (IA5 text)",
+                    6 => " (ITA2)",
                     7 => " (data)",
                     _ => "",
                 }

@@ -310,11 +310,17 @@ pub struct Frame {
 
 impl Frame {
     /// The frame number, frames since 00:00 UTC: bytes 2–3 of the
-    /// Bulletin Board, when the frame starts with one (header 0x7D).
-    /// Frames that start with another packet do not say.
+    /// Bulletin Board, when the frame starts with one (header 0x7D, 14
+    /// bytes) and its checksum is good. Frames that start with another
+    /// packet do not say, nor does a damaged Bulletin Board: in a fade on
+    /// the air, 2026-12-05, two read 6506 and 8619 among frames 8344–8420.
     pub fn number(&self) -> Option<u16> {
-        let n = u16::from_be_bytes([self.bytes[2], self.bytes[3]]);
-        (self.bytes[0] == 0x7D && u32::from(n) < FRAMES_PER_DAY).then_some(n)
+        let bb = &self.bytes[..14];
+        let n = u16::from_be_bytes([bb[2], bb[3]]);
+        (bb[0] == 0x7D
+            && u16::from_be_bytes([bb[12], bb[13]]) == crate::packet::checksum(bb)
+            && u32::from(n) < FRAMES_PER_DAY)
+            .then_some(n)
     }
 
     /// Seconds after 00:00 UTC at the start of frame `number`, by the
@@ -1341,15 +1347,20 @@ mod tests {
     #[test]
     fn frame_number_and_time() {
         let mut p = payload(6);
-        p[2] = 0x1E;
-        p[3] = 0xA1;
+        with_bulletin_board(&mut p, 7841);
+        p[0] = 0x7E;
         let sym = encode(&p);
         let f = decode(&sym, sync_at(&sym).unwrap(), 0);
         assert_eq!(f.number(), None, "no Bulletin Board header");
-        p[0] = 0x7D;
+        with_bulletin_board(&mut p, 7841);
         let sym = encode(&p);
         let f = decode(&sym, sync_at(&sym).unwrap(), 0);
         assert_eq!(f.number(), Some(7841));
+        // A damaged Bulletin Board (its checksum bad): no number.
+        p[3] ^= 0x40;
+        let sym = encode(&p);
+        let f = decode(&sym, sync_at(&sym).unwrap(), 0);
+        assert_eq!(f.number(), None, "checksum bad");
         // 7841 frames: 18:49:06.24 UTC.
         assert!((Frame::time_of_day(7841) - 67746.24).abs() < 1e-6);
     }

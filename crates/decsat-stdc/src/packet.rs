@@ -195,9 +195,19 @@ pub enum End {
 /// A packet whose checksum is bad does not end the frame (SatDump stops
 /// there): the next is found by its length, as long as that stays inside
 /// the frame. A header whose length does not end the frame.
+///
+/// A packet with no checksum (0) is taken as sent so only when packets
+/// with good checksums come before it in the frame, every one; otherwise
+/// as bad. After a bad packet, where the next begins rests on the bad
+/// one's length; first in the frame, it stands in the Bulletin Board's
+/// place. In a fade on the air (2026-12-05), 15 packets read "no
+/// checksum" so, every one junk (14 after a bad packet, 1 a damaged
+/// Bulletin Board); the 5 sent so on the NCS each followed good packets.
 pub fn split(frame: &[u8]) -> (Vec<Packet>, End) {
     let mut out = Vec::new();
     let mut i = 0;
+    // Every packet so far good (and there was one).
+    let mut vouched = false;
     loop {
         if i >= frame.len() {
             return (out, End::Full);
@@ -207,7 +217,13 @@ pub fn split(frame: &[u8]) -> (Vec<Packet>, End) {
         }
         match header(&frame[i..]) {
             Some(h) if h.len >= 3 && i + h.len <= frame.len() => {
-                out.push(Packet::new(i, h, &frame[i..]));
+                let mut p = Packet::new(i, h, &frame[i..]);
+                if !vouched && p.check == Check::Unsent {
+                    p.check = Check::Bad;
+                }
+                vouched = p.check == Check::Good && (out.is_empty() || vouched)
+                    || vouched && p.check == Check::Unsent;
+                out.push(p);
                 i += h.len;
             }
             _ => return (out, End::BadHeader(i)),
@@ -222,13 +238,18 @@ pub const MULTIFRAME_CONTINUE: u8 = 0x3E;
 /// Puts packets larger than a frame back together. Each multiframe packet
 /// carries a piece of the large packet between its 2-byte header and its
 /// checksum; the large packet's own header, in the first piece, gives its
-/// length.
+/// length. The large packet's checksum is not sent (each piece has its
+/// own): the pieces come to its length less 2, as SatDump has it. On the
+/// NCS, 2026-12-05, every EGC packet that crossed a frame was sent so (a
+/// 254-byte packet in pieces of 10 and 242), and had been lost here.
 #[derive(Debug, Default)]
 pub struct Multiframe {
     /// The pieces so far, and where the first began.
     buf: Vec<u8>,
     offset: usize,
     want: Option<usize>,
+    /// Every piece so far had a good checksum.
+    pieces_good: bool,
     /// Large packets given up: a continuation with no start, or a start
     /// while one was still incomplete, or a bad piece.
     pub lost: u64,
@@ -259,6 +280,7 @@ impl Multiframe {
             }
             self.buf.extend_from_slice(&p.bytes[2..p.bytes.len() - 2]);
             self.offset = p.offset;
+            self.pieces_good = p.check == Check::Good;
             match header(&self.buf) {
                 Some(h) if h.len >= 3 => self.want = Some(h.len),
                 _ => {
@@ -279,13 +301,26 @@ impl Multiframe {
                 return None;
             }
             self.buf.extend_from_slice(&p.bytes[2..p.bytes.len() - 2]);
+            self.pieces_good &= p.check == Check::Good;
         }
         let want = self.want?;
-        if self.buf.len() < want {
+        if self.buf.len() < want - 2 {
             return None;
         }
         let h = header(&self.buf).expect("a header, checked at the start");
-        let mut whole = Packet::new(self.offset, h, &self.buf);
+        let whole = if self.buf.len() >= want {
+            // The checksum came too: it is checked.
+            Packet::new(self.offset, h, &self.buf)
+        } else {
+            // Not sent: 0, the packet as good as its pieces.
+            self.buf.resize(want, 0);
+            let mut p = Packet::new(self.offset, h, &self.buf);
+            if self.pieces_good {
+                p.check = Check::Good;
+            }
+            p
+        };
+        let mut whole = whole;
         whole.reassembled = true;
         self.buf.clear();
         self.want = None;
@@ -1905,6 +1940,26 @@ mod tests {
         );
         assert!(ps[1].describe().ends_with("BAD CHECKSUM"));
 
+        // A packet with no checksum: taken as sent so after good packets,
+        // as bad after a bad one (where it begins rests on the bad one's
+        // length) or first in the frame.
+        let unsent = [0x25, 0xCC, 0x03, 0x00, 0x00, 0x00];
+        for (after, want) in [(&bb, Check::Unsent), (&sc, Check::Bad)] {
+            let mut frame = [0u8; FRAME_BYTES];
+            frame[..bb.len()].copy_from_slice(&bb);
+            let mut i = bb.len();
+            if after == &sc {
+                frame[i..i + sc.len()].copy_from_slice(&sc);
+                i += sc.len();
+            }
+            frame[i..i + unsent.len()].copy_from_slice(&unsent);
+            let (ps, _) = split(&frame);
+            assert_eq!(ps.last().unwrap().check, want);
+        }
+        let mut frame = [0u8; FRAME_BYTES];
+        frame[..unsent.len()].copy_from_slice(&unsent);
+        assert_eq!(split(&frame).0[0].check, Check::Bad, "first in the frame");
+
         // A header whose length runs past the frame ends it.
         let mut frame = [0u8; FRAME_BYTES];
         frame[..bb.len()].copy_from_slice(&bb);
@@ -1957,6 +2012,34 @@ mod tests {
             (112, 0x21, 1)
         );
         assert_eq!(data.len(), 692, "to the checksum, last byte included");
+
+        // As on the air (NCS 144, 2026-12-05): an EGC packet of 254 bytes
+        // in two pieces, its own checksum not sent.
+        let start = from_hex("BD 0C B2 FC 31 A1 68 38 04 00 68 0F 06 96");
+        let mut cont = vec![0xBE, 0xF4];
+        cont.extend((0..242).map(|i| 0x41 + (i % 26) as u8));
+        cont.extend([0, 0]);
+        let cont = sealed(cont);
+        assert_eq!(
+            start[12..],
+            checksum(&start).to_be_bytes(),
+            "the start piece as sent"
+        );
+        let mut m = Multiframe::new();
+        assert_eq!(
+            m.push(Packet::new(625, header(&start).unwrap(), &start)),
+            None
+        );
+        let p = m
+            .push(Packet::new(27, header(&cont).unwrap(), &cont))
+            .expect("whole at 252 bytes of 254");
+        assert!(p.reassembled);
+        assert_eq!(
+            (p.kind, p.bytes.len(), p.check, p.offset),
+            (0x32, 254, Check::Good, 625)
+        );
+        assert_eq!(p.bytes[252..], [0, 0]);
+        assert_eq!(m.lost, 0);
 
         // A continuation with no start is dropped and counted.
         let lone = sealed(vec![0xBE, 4, 1, 2, 0, 0]);

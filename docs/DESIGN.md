@@ -901,6 +901,42 @@ many erasures, a wrong decoding can fit what came. On the cut: the first
 frame on all 15 carriers, the last on the 4 whose frames end there, every
 packet good; SatDump had bad packets in 3 of those 4.
 
+**A 90-minute live check, 2026-12-05** (AOR-E at 2.4 MS/s, 18:43–20:13
+UTC: the NCS and 14 LES TDMs, 8 of them AOR-E stations, 6 AOR-W ones,
+weaker and fading for minutes at a time; DecSAT against SatDump on every
+carrier):
+
+- **Multiframe packets lost.** A packet larger than the rest of a frame
+  is sent in pieces (0x3D, then 0x3E), and the pieces come to its length
+  less 2: its own checksum is not sent. We waited for those 2 bytes, and
+  the next start threw the packet away, so every EGC packet that crossed
+  a frame was lost: 14 of 26 EGC messages came out with packets missing
+  (one broadcast split in two by the gap; the longest, every other
+  packet), and a binary message of 70 packets as 61, every 7th missing. The packet is
+  now whole at its length less 2, the 2 bytes 0, good if all its pieces
+  were (SatDump's rule). All 25 broadcasts then whole, 24 byte-identical
+  to SatDump's (the 25th SatDump had only as a later repeat).
+- **ITA2 last count.** An Announcement's last count, for presentation 6
+  (ITA2), counts the last packet's 5-bit characters, ⌊bytes × 8 / 5⌋, not
+  its bytes (18 of 18 ITA2 messages): the "last packet 21 bytes,
+  announced 33" notes were wrong. Presentation 6 is ITA2 in the evidence.
+- **Damage taken for data in fades.** A frame number from a Bulletin
+  Board whose checksum failed (frames "6506" and "8619" among 8344–8420)
+  is not used; a Bulletin Board with no checksum (bytes 0) does not name
+  the station (one named an LES TDM "reserved 0"); and a packet with no
+  checksum counts only after good packets in its frame, otherwise as bad
+  (15 of 15 not so were junk: 14 after a bad packet, 1 a damaged Bulletin
+  Board; the 5 real ones on the NCS each after good packets).
+- **What held.** The NCS and the 8 AOR-E TDMs: 625 frames of 625 each,
+  every packet good; 166 of 174 Announcements matched by a whole message,
+  the 8 others repeats to ships that never got one (nothing sent on the
+  channel). On the AOR-W TDMs DecSAT read 550–556 frames clean where
+  SatDump read 277–362; SatDump read no clean frame DecSAT did not. Frames
+  clean in both were identical up to the end of their packets.
+- **Left as designed.** EGC repeats (the same message sequence number)
+  are dropped once one has come whole and counted (`egc_repeats`);
+  SatDump writes each.
+
 **The scan's carrier list, 2026-12-05** (a 1.8 MS/s recording of 14 LES
 TDMs; the 2.4 MS/s capture again):
 
