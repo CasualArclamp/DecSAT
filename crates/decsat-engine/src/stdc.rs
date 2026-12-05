@@ -13,13 +13,20 @@
 //!
 //! If no frame is found for [`REACQUIRE_FRAMES`] frames, the carrier is
 //! estimated again.
+//!
+//! Each frame's packets ([`decsat_stdc::packet`]) are logged in words and,
+//! on Record, written one JSON record a packet beside the frames. The
+//! Bulletin Board and the Signalling Channels, which every frame repeats,
+//! are logged only when they change (a Signalling Channel's slots, which
+//! change every frame, aside).
 
-use std::collections::VecDeque;
-use std::io::Write;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{LineWriter, Write};
 use std::path::{Path, PathBuf};
 
 use decsat_core::{Iq, Modulation};
 use decsat_stdc::frame::{FRAME_SYMBOLS, Frame};
+use decsat_stdc::packet::{self, Fields, Packet, Packets};
 use decsat_stdc::{Deframer, SYMBOL_RATE};
 use num_complex::Complex32;
 use rustfft::FftPlanner;
@@ -87,6 +94,26 @@ pub struct StdcView {
     pub too_narrow: bool,
     /// Frames being written (on Record): the file and the frames in it.
     pub recording: Option<(PathBuf, u64)>,
+    /// The packets' JSON records being written beside the frames.
+    pub records: Option<PathBuf>,
+    /// The carrier's station, from its Bulletin Board: "LES TDM 112
+    /// Stratos Global (Burum), Netherlands" or "NCS 144 NCS", and its
+    /// ocean region.
+    pub station: Option<String>,
+    pub region: Option<String>,
+    /// The station's number (112), and whether the carrier is an NCS.
+    pub les: Option<u16>,
+    pub ncs: bool,
+    /// Packets with a good checksum, with none sent, and with a bad one.
+    pub packets_good: u64,
+    pub packets_unsent: u64,
+    pub packets_bad: u64,
+    /// Packets by type, most first: (name, count).
+    pub kinds: Vec<(String, u64)>,
+    /// Large (multiframe) packets lost, and frames whose packets ended at
+    /// a header that could not be read.
+    pub multiframe_lost: u64,
+    pub bad_ends: u64,
 }
 
 pub struct StdcSession {
@@ -113,8 +140,18 @@ pub struct StdcSession {
     view: StdcView,
     lines: VecDeque<StdcLine>,
     scatter: VecDeque<Iq>,
-    /// On Record: the decoded frames, 640 bytes each as SatDump's `.frm`.
+    /// On Record: the decoded frames, 640 bytes each as SatDump's `.frm`,
+    /// and the packets, a JSON record a line.
     file: Option<(std::fs::File, PathBuf, u64)>,
+    records: Option<(LineWriter<std::fs::File>, PathBuf)>,
+    packets: Packets,
+    kinds: BTreeMap<u8, u64>,
+    /// The last Bulletin Board (its frame number, byte 5 and checksum left
+    /// out)
+    /// and the last frame's Signalling Channels (services and uplink), to
+    /// log only changes.
+    last_bb: Option<Vec<u8>>,
+    last_sc: Vec<Vec<u8>>,
 }
 
 impl StdcSession {
@@ -143,11 +180,18 @@ impl StdcSession {
             lines: VecDeque::new(),
             scatter: VecDeque::with_capacity(SCATTER),
             file: None,
+            records: None,
+            packets: Packets::new(),
+            kinds: BTreeMap::new(),
+            last_bb: None,
+            last_sc: Vec::new(),
         }
     }
 
     /// Write the decoded frames to `dir` while `on`: a file
-    /// `{tag}_stdc_{unix time}.frm`, 640 bytes a frame (SatDump's layout).
+    /// `{tag}_stdc_{unix time}.frm`, 640 bytes a frame (SatDump's layout),
+    /// and beside it `….jsonl`, a JSON record a packet (see
+    /// [`packet_record`]).
     pub fn set_recording(&mut self, on: bool, dir: &Path, tag: &str) {
         match (on, self.file.is_some()) {
             (true, false) => {
@@ -157,10 +201,17 @@ impl StdcSession {
                 let path = dir.join(format!("{tag}_stdc_{stamp}.frm"));
                 let _ = std::fs::create_dir_all(dir);
                 if let Ok(f) = std::fs::File::create(&path) {
-                    self.file = Some((f, path, 0));
+                    self.file = Some((f, path.clone(), 0));
+                }
+                let path = path.with_extension("jsonl");
+                if let Ok(f) = std::fs::File::create(&path) {
+                    self.records = Some((LineWriter::new(f), path));
                 }
             }
-            (false, true) => self.file = None,
+            (false, true) => {
+                self.file = None;
+                self.records = None;
+            }
             _ => {}
         }
     }
@@ -360,6 +411,76 @@ impl StdcSession {
             f.bytes[0]
         );
         self.log(text);
+        self.on_packets(f, number);
+    }
+
+    /// The frame's packets: counted, logged, recorded.
+    fn on_packets(&mut self, f: &Frame, number: Option<u16>) {
+        let ps = self.packets.frame(&f.bytes);
+        let mut sc = Vec::new();
+        for p in &ps {
+            *self.kinds.entry(p.kind).or_default() += 1;
+            let fields = p.fields();
+            let mut quiet = false;
+            if let Fields::BulletinBoard {
+                channel_type,
+                station,
+                ..
+            } = &fields
+                && p.check != packet::Check::Bad
+            {
+                let v = &mut self.view;
+                // "NCS 144", not "NCS 144 NCS".
+                let label = if station.name() == Some("NCS") {
+                    station.number().to_string()
+                } else {
+                    station.label()
+                };
+                v.station = Some(format!(
+                    "{} {label}",
+                    packet::channel_type_name(*channel_type)
+                ));
+                v.region = Some(packet::region_name(station.sat).to_string());
+                v.les = Some(station.number());
+                v.ncs = matches!(channel_type, 1 | 3 | 4);
+                let mut key = p.bytes.clone();
+                let n = key.len();
+                // The frame number, and byte 5 (frame-2 count, empty
+                // frame), which change from frame to frame.
+                key[2..6].fill(0);
+                key[n - 2..].fill(0);
+                quiet = self.last_bb.as_ref() == Some(&key);
+                self.last_bb = Some(key);
+            }
+            // A Signalling Channel's slots change from frame to frame: it
+            // is logged when its services or uplink change.
+            if p.kind == 0x06 && p.check != packet::Check::Bad && p.bytes.len() >= 4 {
+                let key = p.bytes[..4].to_vec();
+                quiet = self.last_sc.contains(&key);
+                sc.push(key);
+            }
+            if !quiet {
+                self.log(p.describe());
+            }
+            if let Some((w, _)) = &mut self.records {
+                let r = packet_record(p, &fields, number);
+                let _ = writeln!(w, "{r}");
+            }
+        }
+        self.last_sc = sc;
+        let v = &mut self.view;
+        v.packets_good = self.packets.good;
+        v.packets_unsent = self.packets.unsent;
+        v.packets_bad = self.packets.bad;
+        v.multiframe_lost = self.packets.multiframe_lost();
+        v.bad_ends = self.packets.bad_ends;
+        let mut kinds: Vec<(String, u64)> = self
+            .kinds
+            .iter()
+            .map(|(&k, &n)| (packet::kind_name(k).to_string(), n))
+            .collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+        v.kinds = kinds;
     }
 
     /// The frames decoded since the last call, oldest first.
@@ -385,6 +506,7 @@ impl StdcSession {
             .is_some_and(|t| ((self.samples - t) as f64) < 2.0 * frame_samples);
         v.lines = self.lines.iter().cloned().collect();
         v.recording = self.file.as_ref().map(|(_, p, n)| (p.clone(), *n));
+        v.records = self.records.as_ref().map(|(_, p)| p.clone());
         v.scatter = self.scatter.iter().copied().collect();
         v.message = if v.too_narrow {
             format!(
@@ -401,7 +523,10 @@ impl StdcSession {
             "carrier found: waiting for a frame (8.64 s each)".into()
         } else {
             format!(
-                "{} frames · last {} at {} UTC",
+                "{}{} frames · last {} at {} UTC",
+                v.station
+                    .as_ref()
+                    .map_or(String::new(), |s| format!("{s} · ")),
                 v.frames,
                 v.frame_number.unwrap_or(0),
                 v.time_utc.clone().unwrap_or_default()
@@ -409,6 +534,35 @@ impl StdcSession {
         };
         v
     }
+}
+
+/// A packet as a JSON record: the frame it came in (its number and time
+/// of day by the satellite's clock, when known), where in the frame, the
+/// type, the checksum, the bytes in hex, the fields, and the line in
+/// words. The bytes are always there, whatever the fields say.
+pub fn packet_record(p: &Packet, fields: &Fields, frame: Option<u16>) -> serde_json::Value {
+    let utc = frame.map(|n| {
+        let t = Frame::time_of_day(n);
+        format!(
+            "{:02}:{:02}:{:05.2}",
+            (t / 3600.0) as u32,
+            ((t % 3600.0) / 60.0) as u32,
+            t % 60.0
+        )
+    });
+    serde_json::json!({
+        "frame": frame,
+        "utc": utc,
+        "offset": p.offset,
+        "type": p.kind,
+        "name": p.name(),
+        "form": p.form,
+        "check": p.check,
+        "reassembled": p.reassembled,
+        "bytes": packet::hex(&p.bytes),
+        "fields": fields,
+        "text": p.describe(),
+    })
 }
 
 #[cfg(test)]
@@ -490,6 +644,72 @@ mod tests {
         for f in &got {
             assert!(sent.contains(&f.bytes), "a frame as sent");
         }
+    }
+
+    /// A frame as LES 112 sends it when it has nothing to say: its
+    /// Bulletin Board numbered `number`, one Signalling Channel, the end.
+    fn quiet_frame(number: u16) -> [u8; FRAME_BYTES] {
+        let mut b = payload(0);
+        b[..FRAME_BYTES - 1].fill(0);
+        let mut bb = vec![
+            0x7D, 0x00, 0, 0, 0x18, 0xE0, 0x40, 0x4C, 0xF0, 0xFF, 0x79, 0x08, 0, 0,
+        ];
+        bb[2..4].copy_from_slice(&number.to_be_bytes());
+        let c = decsat_stdc::packet::checksum(&bb).to_be_bytes();
+        bb[12..].copy_from_slice(&c);
+        let sc = [0x6C, 0x12, 0x2E, 0x1C, 0, 0, 0, 0, 0, 0, 0, 0x62, 0xD6];
+        b[..14].copy_from_slice(&bb);
+        b[14..27].copy_from_slice(&sc);
+        b
+    }
+
+    #[test]
+    fn packets_logged_and_recorded() {
+        let rate = 9600.0;
+        let sent: Vec<_> = (0..5).map(|k| quiet_frame(6729 + k)).collect();
+        let iq = signal(&sent, rate, -410.0, 12.0);
+        let dir = std::env::temp_dir().join(format!("decsat-stdc-test-{}", std::process::id()));
+        let mut s = StdcSession::new(rate);
+        s.set_recording(true, &dir, "t");
+        for piece in iq.chunks(1000) {
+            s.push(piece);
+        }
+        let v = s.view();
+        assert!(v.frames >= 4, "{} frames", v.frames);
+        assert_eq!(
+            v.station.as_deref(),
+            Some("LES TDM 112 Stratos Global (Burum), Netherlands")
+        );
+        assert_eq!(
+            (v.les, v.ncs, v.region.as_deref()),
+            (Some(112), false, Some("AOR-E"))
+        );
+        assert_eq!(v.packets_good, 2 * v.frames);
+        assert_eq!(v.packets_bad, 0);
+        assert_eq!(v.kinds[0].1, v.frames);
+        // Repeated packets are logged once.
+        let logged = |name: &str| v.lines.iter().filter(|l| l.text.starts_with(name)).count();
+        assert_eq!(logged("Bulletin Board"), 1);
+        assert_eq!(logged("Signalling Channel"), 1);
+
+        // A JSON record a packet, with the bytes and the fields.
+        let path = v.records.clone().expect("records written");
+        s.set_recording(false, &dir, "t");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let recs: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(recs.len() as u64, 2 * v.frames);
+        let bb = &recs[0];
+        assert_eq!(bb["name"], "Bulletin Board");
+        assert_eq!(bb["check"], "good");
+        assert_eq!(bb["fields"]["station"]["number"], 112);
+        assert_eq!(bb["fields"]["services"][0], "maritime distress alerting");
+        assert_eq!(recs[1]["fields"]["uplink"]["mhz"], 1641.01);
+        assert_eq!(bb["fields"]["frame_number"], bb["frame"]);
+        assert!(bb["bytes"].as_str().unwrap().starts_with("7D 00 1A"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

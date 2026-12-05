@@ -11,40 +11,18 @@
 //! in most frames.
 
 use decsat_stdc::frame::{Deframer, FRAME_BYTES};
+use decsat_stdc::packet::{Check, End, split};
 
-/// The packets of a frame, walked by their headers: (good, bad) checksums.
-/// (A stand-in until the packet layer exists.)
-fn packets(b: &[u8]) -> (usize, usize) {
-    let (mut i, mut good, mut bad) = (0, 0, 0);
-    while i < FRAME_BYTES && b[i] != 0 {
-        let h = b[i];
-        let len = match h >> 6 {
-            0 | 1 => usize::from(h & 0x0F) + 1,
-            2 if i + 1 < FRAME_BYTES => usize::from(b[i + 1]) + 2,
-            3 if i + 2 < FRAME_BYTES => usize::from(u16::from_be_bytes([b[i + 1], b[i + 2]])) + 3,
-            _ => break,
-        };
-        if len < 3 || i + len > FRAME_BYTES {
-            bad += 1;
-            break;
-        }
-        let p = &b[i..i + len];
-        let (mut c0, mut c1) = (0u8, 0u8);
-        for (k, &x) in p.iter().enumerate() {
-            let x = if k >= len - 2 { 0 } else { x };
-            c0 = c0.wrapping_add(x);
-            c1 = c1.wrapping_add(c0);
-        }
-        let calc = u16::from_be_bytes([c0.wrapping_sub(c1), c1.wrapping_sub(c0.wrapping_mul(2))]);
-        let sent = u16::from_be_bytes([p[len - 2], p[len - 1]]);
-        if sent == 0 || sent == calc {
-            good += 1;
-        } else {
-            bad += 1;
-        }
-        i += len;
-    }
-    (good, bad)
+/// The packets of a frame: (good, bad) checksums, a packet with none
+/// counted good, and a frame whose packets end at a header that cannot be
+/// read counted one bad.
+fn packets(b: &[u8; FRAME_BYTES]) -> (usize, usize) {
+    let (ps, end) = split(b);
+    let bad = ps.iter().filter(|p| p.check == Check::Bad).count();
+    (
+        ps.len() - bad,
+        bad + usize::from(matches!(end, End::BadHeader(_))),
+    )
 }
 
 #[test]

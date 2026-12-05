@@ -2480,8 +2480,7 @@ impl Worker {
                 );
                 c.set_recording(self.settings.record, &self.settings.record_dir, &tag);
                 c.push(&self.bb);
-                // The packet layer (to come) takes the frames; until then
-                // they are counted and logged by the session.
+                // The session reads the frames' packets itself.
                 c.take_frames();
             }
             Decoder::Aero(a) => {

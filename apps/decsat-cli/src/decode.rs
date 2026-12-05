@@ -2696,6 +2696,32 @@ fn print_stdc(v: &decsat_engine::stdc::StdcView) {
     if v.too_narrow || v.frames == 0 {
         println!("  {}", v.message);
     }
+    if let Some(st) = &v.station {
+        println!("  {st} · {}", v.region.as_deref().unwrap_or("?"));
+    }
+    if v.frames > 0 {
+        let kinds: Vec<String> = v.kinds.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        println!(
+            "  packets: {} good, {} without checksum, {} bad{}{} · {}",
+            v.packets_good,
+            v.packets_unsent,
+            v.packets_bad,
+            if v.bad_ends > 0 {
+                format!(" · {} frame(s) ended at an unreadable header", v.bad_ends)
+            } else {
+                String::new()
+            },
+            if v.multiframe_lost > 0 {
+                format!(" · {} multiframe packet(s) lost", v.multiframe_lost)
+            } else {
+                String::new()
+            },
+            kinds.join(", ")
+        );
+    }
+    if let Some(p) = &v.records {
+        println!("  packets recorded to {}", p.display());
+    }
     for l in &v.lines {
         println!("  [{:7.2} s] {}", l.seconds, l.text);
     }

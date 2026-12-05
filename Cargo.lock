@@ -769,6 +769,7 @@ dependencies = [
  "rayon",
  "rustfft",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -939,6 +940,7 @@ name = "decsat-stdc"
 version = "1.19.0"
 dependencies = [
  "decsat-modem",
+ "serde",
 ]
 
 [[package]]

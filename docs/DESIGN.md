@@ -369,7 +369,7 @@ a capture.
 
 ## 3f. Inmarsat-C (STD-C)
 
-*Planned 2026-12-04; nothing is built yet.* Asked for with these
+*Planned 2026-12-04; steps 1–4 of *Order of work* built the same day.* Asked for with these
 requirements: decode Inmarsat-C messages, detect encrypted content,
 decode ITA2 and any other encoding a message may use, and find and decode
 the carriers without help (`decsat scan FILE --decode`; added the same
@@ -518,6 +518,79 @@ The format:
   announced frequencies 0.5 MHz high. Each of these must be checked
   against the specification or a recording, not copied.
 
+**Built 2026-12-04** (`crates/decsat-stdc/src/packet.rs`), from SatDump's
+layouts (`packets_structs.h`) checked on every packet of the recordings'
+frames (the NCS and LES 112 at 78 kS/s, seven TDMs at 625 kS/s: 89
+frames), then on a live capture (2026-12-05 01:33–01:45 UTC, RTL-SDR at
+2.4 MS/s on 1540.5 MHz, `rtl_20261204_live_1540500000_2400000_cu8.raw`):
+the NCS and nine LES TDMs (101, 102, 103, 104, 112, 121, 145, 150 and
+AOR-W's LES 3), 82 frames each (LES 145, weak, 79), 2,846 packets, every
+checksum good. Field offsets are SatDump's, written for each type's usual
+header (one byte for the Acknowledgement Request, Clear, Network Monitor,
+Signalling Channel and Bulletin Board, two for the rest); a packet in
+another form has its fields moved with the header (a long header one
+byte later, a short one earlier). What the bytes showed:
+
+- **Frequencies** are channel numbers of 2.5 kHz: downlink
+  1525.0 + (*n* − 6000) · 0.0025 MHz. Channel 12580 in every Login
+  Acknowledgement is AOR-E's NCS on 1541.450 MHz, and the station lists
+  put LES 101, 102, 103, 104, 112 and 121 on 1539.665, .615, .635, .595,
+  .505 and .675 MHz, where their TDMs are received. SatDump's formula is
+  0.5 MHz high (the announced-frequency fault above). The uplink is the
+  same channel 101.5 MHz up (Inmarsat's duplex spacing), as SatDump has
+  it; it cannot be checked from the ground.
+- **Station lists** (Login Acknowledgement, Network Update): 6 bytes a
+  station, the channel in bytes 4–5; SatDump reads byte 4 twice (the
+  Network Update fault). A channel of FFFF is none (LES 105).
+- **Login Acknowledgement:** the NCS channel is bytes 5–6 and the network
+  version byte 7 (SatDump reads byte 6 for both). A short one (9 bytes)
+  ends at the NCS channel: no version, no list.
+- **Logical Channel Assignment:** the slot number is in the low bits of
+  the a.m./p.m. byte; SatDump reads the next byte, which in the
+  recordings' Assignments is the checksum.
+- **Acknowledgement:** errored packet numbers from byte 10 (SatDump: 9).
+- **LES names:** SatDump's table writes LES 12, 21 and 44 of AOR-W as
+  `012`, `021`, `044`, which C++ reads as octal (10, 17, 36).
+- **Confirmation:** byte 9 counts itself, the status byte and the
+  address; the address starts at byte 11. SatDump takes its first three
+  characters for a non-delivery code: live, "xx@example.test" came out as
+  code "xx@", address "example.test" (the Confirmation fault above). What
+  a message not delivered carries there is not yet seen.
+- **Announcement:** also comes short (10 bytes, a call from the ship:
+  ship, station, channel, service byte), the fields one byte earlier.
+  The channels announced are where the messages came: the NCS announced
+  MES 1000009's message 200009 (presentation 0) on LES 121 channel 144;
+  LES 121's TDM carried it on channel 144 ("… THIS IS A TEST MSG FROM
+  STATION NO.1 …"), followed by an Acknowledgement Request for the
+  channel; the NCS then confirmed message 200009 delivered. LES 104's
+  20-byte `45 30 10 00` message came on the channel announced with
+  presentation 7.
+- **Network Monitor:** the short form is SatDump's layout. A medium one
+  (`85 25 10 <LES> …`, on every TDM) is another: byte 3 the TDM's own
+  station, then counters. Shown in hex for now.
+- **EGC:** the double-header parts carry text in both: part 1's 16 bytes
+  come before part 2's for the same packet number ("GALE WARNING ON " +
+  "METAREA 3 …"). The text starts where SatDump's table puts it, after an
+  "address" block that is 0x68, the address (one byte for a
+  NAVAREA/METAREA warning, 03 for METAREA III, Greece's; four for a
+  circular area, the USCG San Juan distress relay's), and two bytes that
+  change with every packet (meaning unknown). Text is IA5 with **odd
+  parity** in bit 7, Message Data's too.
+- **Message Data:** SatDump's layout; the Message Performance
+  Verification messages are "abcdefghijklmnopqrstuvwxyz123456789…" in one
+  packet of 64 bytes.
+- **Acknowledgement:** checked live (errored packets from byte 10).
+- **Not checked** (none seen): Message Status, single-header EGC and
+  multiframe packets. Types SatDump does not read (Group and Individual
+  Poll, Enhanced Data Report Acknowledgement, LES TDM Channel Descriptor)
+  are logged in hex.
+- **After the 0x00 that ends a frame** some frames carry bytes that are
+  not zero (repeating patterns, up to 340 bytes). Nothing is read there.
+- **Multiframe packets** are put back together from the pieces between
+  each 0x3D/0x3E packet's 2-byte header and its checksum, the large
+  packet's own header giving its length; a continuation without a start,
+  or a bad piece, loses the large packet and is counted.
+
 ### Messages
 
 - **Message Data (0x2A)** is put back together per **LES and logical
@@ -619,9 +692,15 @@ From reading its source (2026-12-04), so that each has a test here:
 - **Log:** one line a packet, in words.
 - **Record:** one JSON record per packet and per message (the raw bytes in
   hex, the decoded fields, the classification with its evidence). A
-  `--stdc-out DIR` in the CLI writes the same. A SatDump-like layout (a
-  folder per packet type) is not planned: one JSON Lines file per VFO is
-  easier to search with `jq`.
+  SatDump-like layout (a folder per packet type) is not planned: one JSON
+  Lines file per VFO is easier to search with `jq`. **Packets done
+  2026-12-04:** on Record (in the CLI, `decode … --out DIR`, which needs
+  no flag of its own) the VFO writes `…_stdc_{time}.jsonl` beside its
+  `.frm`. Each line holds the frame's number and time of day, the
+  packet's offset, type and name, header form, checksum (good, unsent or
+  bad), the bytes in hex, the fields (stations with number, region and
+  name; channels with their MHz; service flags by name) and the line in
+  words.
 - **CLI:** `decsat decode FILE --decoder stdc --offset HZ --bandwidth 5000`.
 
 ### Detection (Identify and `decsat scan`)
@@ -785,7 +864,16 @@ each. Nothing else is named. What was found:
    frames row by row (shift, polarity, errors).
 3. Detection: the narrow-carrier rate fix, Identify's step 7c and
    `decsat scan --decode`. **Done** (see *Detection*).
-4. Packets, signalling in words, the card and Record.
+4. Packets, signalling in words, the card and Record. **Done
+   2026-12-04** (see *Packet layer* and *Output*). On the recordings:
+   every packet of every whole frame reads (365 with good checksums);
+   the only bad ones are in the two frames decoded at 8–9 % channel
+   errors. Live (12 minutes, the NCS and nine TDMs), 2,846 packets, all
+   good, the messages announced on the NCS found on the TDMs. EGC and
+   Message Data lines give the start of their text. The log has a line a packet in words, the Bulletin Board and
+   Signalling Channels only when they change. The card names the station
+   from its Bulletin Board (the 625 kS/s recording's weak TDM at
+   +186 kHz is LES 3, KDDI, of AOR-W).
 5. Messages and EGC.
 6. The content classifier, with its test set.
 7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),

@@ -459,11 +459,15 @@ pub fn badge(s: &VfoSettings, st: Option<&VfoStatus>) -> String {
             Some(g) if !g.searching => "GMR2 · no lock".into(),
             _ => "GMR2 searching".into(),
         },
-        // "STDC 7841 · 15.3 dB": the last frame's number and Es/N0.
+        // "STDC LES 112 · 15.3 dB": the station (or the last frame's
+        // number, until a Bulletin Board names it) and Es/N0.
         DecoderKind::Stdc => match &st.stdc {
             Some(c) if c.locked => format!(
                 "STDC {} · {:.1} dB",
-                c.frame_number.unwrap_or(0),
+                c.les.map_or_else(
+                    || c.frame_number.unwrap_or(0).to_string(),
+                    |n| format!("{} {n}", if c.ncs { "NCS" } else { "LES" })
+                ),
                 c.es_n0_db
             ),
             Some(c) if !c.searching => "STDC · no frames".into(),

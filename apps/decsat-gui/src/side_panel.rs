@@ -289,6 +289,8 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
         aero_card(ui, &st, vfo_rf, v.id);
     } else if v.settings.decoder == DecoderKind::Gmr2 {
         gmr2_card(ui, &st, vfo_rf);
+    } else if v.settings.decoder == DecoderKind::Stdc {
+        stdc_card(ui, &st, vfo_rf);
     } else {
         // Every other mode: the same header, with what it has to show.
         mode_card(ui, v, &st, vfo_rf);
@@ -6814,6 +6816,198 @@ fn gmr2_card(ui: &mut Ui, st: &VfoStatus, vfo_rf: Option<f64>) {
 ",
             ),
     );
+}
+
+/// Inmarsat-C's colour.
+const STDC: Color32 = Color32::from_rgb(150, 190, 255);
+
+/// Es/N0 (dB) below which an Inmarsat-C frame stops decoding whole: about
+/// 7 % channel errors, which the recordings reached near 3 dB.
+const STDC_LEAST_ES_N0: f32 = 3.0;
+
+/// An Inmarsat-C VFO's card, in the GMR-2+ card's layout: the title bar;
+/// the station (LES or NCS and its number) big, with the Es/N0 beside it
+/// and its bar; its name and ocean region; the frame, frames and packets;
+/// then the packet types seen and the newest packets in words.
+fn stdc_card(ui: &mut Ui, st: &VfoStatus, vfo_rf: Option<f64>) {
+    let grey = ui.visuals().weak_text_color();
+    let strong = ui.visuals().strong_text_color();
+    let Some(c) = &st.stdc else {
+        title_bar(ui, "INMARSAT-C", grey, None, None, vfo_rf, false);
+        ui.label(RichText::new("starting…").weak());
+        return;
+    };
+    let colour = match (c.searching, c.locked) {
+        (false, true) => STDC,
+        (false, false) => STDC.gamma_multiply(0.55),
+        _ => grey,
+    };
+    title_bar(
+        ui,
+        if c.ncs {
+            "INMARSAT-C · NCS"
+        } else if c.les.is_some() {
+            "INMARSAT-C · LES TDM"
+        } else {
+            "INMARSAT-C"
+        },
+        colour,
+        st.symbol_rate,
+        None,
+        vfo_rf.map(|f| f + if c.searching { 0.0 } else { c.carrier_hz }),
+        !c.searching,
+    );
+
+    // ---- the station and the Es/N0
+    let name = c
+        .les
+        .map(|n| format!("{} {n}", if c.ncs { "NCS" } else { "LES" }));
+    let db = (!c.searching && c.locked).then_some(c.es_n0_db);
+    let db_colour = margin_colour(db.map(|d| d - STDC_LEAST_ES_N0));
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(name.as_deref().unwrap_or("–"))
+                .monospace()
+                .size(22.0)
+                .color(if name.is_some() { colour } else { grey }),
+        );
+        if let Some(d) = db {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(RIGHT_PAD);
+                ui.label(
+                    RichText::new(format!("{d:+5.1} dB"))
+                        .monospace()
+                        .size(16.0)
+                        .color(db_colour),
+                );
+            });
+        }
+    })
+    .response
+    .on_hover_text(
+        "The station, from the carrier's Bulletin Board, and the Es/N0 from the \
+         demodulator. A frame stops decoding whole near 3 dB. Inmarsat-C's forward \
+         carriers are the NCS common channel (signalling and EGC broadcasts) and each \
+         land earth station's TDM (messages to ships).",
+    );
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width() - RIGHT_PAD, 8.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(2), ui.visuals().extreme_bg_color);
+    if let Some(d) = db {
+        let x = rect.left() + rect.width() * (d / 20.0).clamp(0.0, 1.0);
+        p.rect_filled(
+            egui::Rect::from_min_max(rect.min, pos2(x, rect.max.y)),
+            CornerRadius::same(2),
+            db_colour,
+        );
+    }
+
+    let row = |ui: &mut Ui, key: &str, value: String| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(key).monospace().size(12.0).color(grey));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(RIGHT_PAD);
+                ui.label(RichText::new(value).monospace().size(12.0).color(strong));
+            });
+        });
+    };
+    ui.add_space(4.0);
+    if c.too_narrow || c.searching {
+        ui.label(RichText::new(&c.message).size(12.0).weak());
+        return;
+    }
+    if let Some(s) = &c.station {
+        // "LES TDM 112 Stratos Global (Burum), Netherlands" from the name on
+        // (the type and number are big above).
+        let rest = c
+            .les
+            .and_then(|n| s.split_once(&format!(" {n}")))
+            .map_or("", |(_, r)| r.trim());
+        let text = match (&c.region, rest.is_empty()) {
+            (Some(r), false) => format!("{rest} · {r}"),
+            (Some(r), true) => r.clone(),
+            (None, _) => rest.to_string(),
+        };
+        if !text.is_empty() {
+            ui.label(RichText::new(text).size(12.0).color(strong));
+        }
+    }
+    row(
+        ui,
+        "frame",
+        match (c.frame_number, &c.time_utc) {
+            (Some(n), Some(t)) => format!("{n} · {} UTC", &t[..t.len().min(8)]),
+            _ => "–".into(),
+        },
+    );
+    row(
+        ui,
+        "frames",
+        format!("{} ok · {} missed", c.frames, c.missed),
+    );
+    row(
+        ui,
+        "packets",
+        if c.packets_unsent > 0 {
+            format!(
+                "{} ok · {} unchecked · {} bad",
+                c.packets_good, c.packets_unsent, c.packets_bad
+            )
+        } else {
+            format!("{} ok · {} bad", c.packets_good, c.packets_bad)
+        },
+    );
+    row(
+        ui,
+        "channel",
+        format!(
+            "BER {:.2} % · {} phase jumps",
+            100.0 * c.channel_ber,
+            c.flips_total
+        ),
+    );
+    if let Some(p) = &c.records {
+        row(
+            ui,
+            "recording",
+            p.file_name()
+                .map_or(String::new(), |f| f.to_string_lossy().into_owned()),
+        );
+    }
+
+    // ---- what the carrier carried
+    ui.add_space(2.0);
+    ui.separator();
+    let kinds: Vec<String> = c.kinds.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    ui.label(
+        RichText::new(if kinds.is_empty() {
+            "no packets yet".into()
+        } else {
+            kinds.join(" · ")
+        })
+        .size(12.0)
+        .color(if kinds.is_empty() { grey } else { strong }),
+    );
+    // The newest packets, newest first (the frames' own lines left out).
+    for l in c
+        .lines
+        .iter()
+        .rev()
+        .filter(|l| !l.text.starts_with("frame ") && !l.text.starts_with("carrier at"))
+        .take(8)
+    {
+        ui.label(
+            RichText::new(format!("{:7.1} s  {}", l.seconds, l.text))
+                .monospace()
+                .size(11.0)
+                .color(if l.text.ends_with("BAD CHECKSUM") {
+                    HEALTH_BAD
+                } else {
+                    grey
+                }),
+        );
+    }
 }
 
 /// Inmarsat Aero's colour (the title bar, the channel's name).
