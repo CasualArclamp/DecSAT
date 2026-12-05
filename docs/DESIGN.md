@@ -1002,7 +1002,7 @@ each. Nothing else is named. What was found:
 6. The content classifier, with its test set. **Done 2026-12-05** (see
    *Content*).
 7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),
-   features table, STATUS.
+   features table, STATUS. **Done 2026-12-05.**
 
 ### Open questions
 
@@ -1016,7 +1016,7 @@ each. Nothing else is named. What was found:
 
 The LES TDMs carry private traffic to individual ships. EGC broadcasts
 (SafetyNET) are public, but many countries forbid using or disclosing the
-contents of private radio communications (the US Communications Act §605,
+contents of private radio communications (47 U.S.C. §605 in the US,
 the UK Wireless Telegraphy Act 2006). The manual page will say so, as for
 the other decoders that can show private traffic.
 

@@ -6566,3 +6566,40 @@ period 2223".
   VersaFEC QPSK (0.533 to 0.803, blocks of 2k to 4.1k bits) is possibly
   the same frame with QPSK symbols, but no capture exists and Comtech
   publishes no code or frame. A QPSK decoder is thus not possible yet.
+
+## Inmarsat-C (STD-C) (2026-12-04 to 2026-12-05)
+
+Asked for: decode Inmarsat-C messages, detect encrypted content, decode
+ITA2 and any other encoding, and find the carriers without help. Plan and
+findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
+
+- **Frame layer** (`decsat-stdc::frame`): unique word, descrambler,
+  deinterleaver, K = 7 Viterbi (the same code as `decsat-modem::conv`),
+  each row's polarity set right. Every frame of the 2026-11-11 recordings
+  decodes (SatDump got 3 of about 10 on LES 112).
+- **Demodulator** (`decsat-engine::stdc`, `--decoder stdc`): carrier from
+  the squared spectrum, then `PskDemod` at 1200 Bd with a narrow loop.
+  Live from rtl_tcp on the NCS and LES 112.
+- **Detection:** Identify names a carrier by its unique word at 1200 Bd,
+  with a second look after 6 s of signal. All 11 Inmarsat-C carriers of a
+  live 2.4 MS/s capture named in 6 of 6 scans; `scan --decode --only
+  stdc` decodes them at once.
+- **Packets** (`decsat-stdc::packet`): every type in words with its
+  checksum; the card; Record writes `.frm` (SatDump's layout) and JSON
+  Lines.
+- **Messages and EGC** (`decsat-stdc::message`): per LES and channel, with
+  gaps and duplicates; closed by the NCS's Announcement (shared between
+  VFOs) or after 6 frames; single- and double-header EGC; nothing lost at
+  the end of a stream.
+- **Content** (`decsat-stdc::content`): file signatures, IA5 with its
+  parity, UTF-8, Latin-1, ITA2 in 40 packings scored against English,
+  base64 inside text, and entropy against random bytes of the same length
+  ("likely encrypted or compressed"). LES 112 and LES 21 send ITA2, least
+  significant bit first (LES 112's "H0I" is ITA2 for "\nNL "). No random
+  message of 3000 at each of seven lengths reads as ITA2.
+- **Not done:** distress alerts and position reports (no public format);
+  the presentation codes are shown, not used; following an announcement
+  to another carrier (a VFO on each is simpler).
+- **Flaky tests seen, not from this work:** `decsat-bgan` `tests/e2e.rs`
+  when its tests run together, and `decsat-engine`
+  `tx::tests::a_file_is_written_in_real_time` under load. Both pass alone.

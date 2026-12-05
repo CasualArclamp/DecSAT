@@ -125,7 +125,8 @@ once*). For each carrier, the survey does these steps:
 
 1. It gives the carrier its own VFO for Identify.
 2. It starts the decoder for the signal type. A DVB-S2 carrier gets the
-   GSE/IP decoder. A BGAN forward carrier gets the BGAN decoder. A modem
+   GSE/IP decoder. A BGAN forward carrier gets the BGAN decoder. An
+   Inmarsat-C carrier gets the Inmarsat-C decoder. A modem
    carrier (TPC 2964, the K = 7 code, a FastLink)
    gets the *type found* model of the Comtech entry. Bursts, and signals
    that Identify cannot name, have no decoder at this time.
@@ -281,6 +282,13 @@ the unique word of its bearer, which occurs every 12 096 symbols. This is
 the acquisition test of the BGAN receiver. A claim of the carrier, the
 survey, or `scan --decode` runs the BGAN decoder on it (see
 [`docs/BGAN.md`](../BGAN.md)).
+
+Identify names an **Inmarsat-C** carrier (the NCS common channel or an
+LES TDM, BPSK at 1200 Bd) by its unique word. A 1200 Bd carrier that it
+cannot name at once gets a second look after 6 s of signal, so the name
+can take a few seconds to come. The survey and `scan --decode` wait for
+it. A claim of the carrier, the survey, or `scan --decode` runs the
+Inmarsat-C decoder on it (see [Inmarsat](inmarsat.md#inmarsat-c-std-c-l-band)).
 
 For the other signals, Identify looks for fingerprints of proprietary
 waveforms:
