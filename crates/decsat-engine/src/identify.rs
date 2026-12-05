@@ -927,6 +927,69 @@ pub fn classify_constellation(sym: &[Iq], rs: f64) -> (ConstellationGuess, Optio
     }
 }
 
+/// How much better (dB) a 16QAM lock's MER must be than the first lock's
+/// for a carrier to be called 16QAM (with [`square_qam16`], which tells
+/// them apart): 16QAM decided as QPSK fits at ~6 dB, as 16APSK within
+/// 2 dB of as itself when noisy; QPSK or 16APSK decided as 16QAM fits worse
+/// than as itself.
+const QAM16_MER_MARGIN: f32 = 0.5;
+
+/// Whether carrier-locked symbols are square 16QAM: their I and Q values
+/// (sign dropped) fall in two clusters at 1/√10 and 3/√10 of the RMS,
+/// equally full, with fewer values between them than at either; and I and
+/// Q are independent, so a quarter of the symbols have both low and a
+/// quarter both high. QPSK's one level, noise spreading it, splits into
+/// two halves with no dip between; QPSK turned 26.6° (where a 16QAM
+/// decider can hold it: its points then sit on 16QAM's (1, 3) ones) has
+/// one value low and the other high in every symbol; 16APSK's outer ring
+/// gives three levels, unequally full.
+fn square_qam16(sym: &[Iq]) -> bool {
+    if sym.len() < 1024 {
+        return false;
+    }
+    let rms = (sym.iter().map(|s| s.norm_sqr()).sum::<f32>() / sym.len() as f32).sqrt();
+    let v: Vec<f32> = sym
+        .iter()
+        .flat_map(|s| [s.re.abs(), s.im.abs()])
+        .map(|a| a / rms.max(1e-12))
+        .collect();
+    // Two-means from 16QAM's own levels.
+    let mut c = [1.0 / 10f32.sqrt(), 3.0 / 10f32.sqrt()];
+    let mut n = [0usize; 2];
+    for _ in 0..20 {
+        let mut sum = [0.0f32; 2];
+        n = [0; 2];
+        for &a in &v {
+            let j = usize::from((a - c[0]).abs() > (a - c[1]).abs());
+            sum[j] += a;
+            n[j] += 1;
+        }
+        for j in 0..2 {
+            if n[j] > 0 {
+                c[j] = sum[j] / n[j] as f32;
+            }
+        }
+    }
+    let low = n[0] as f32 / v.len() as f32;
+    let ratio = c[1] / c[0].max(1e-6);
+    // `as_chunks::<2>()`: each symbol's (|I|, |Q|) pair, as `[f32; 2]`.
+    let mid = 0.5 * (c[0] + c[1]);
+    let (mut both_low, mut both_high) = (0usize, 0usize);
+    for p in v.as_chunks::<2>().0 {
+        match (p[0] < mid, p[1] < mid) {
+            (true, true) => both_low += 1,
+            (false, false) => both_high += 1,
+            _ => {}
+        }
+    }
+    let share = |k: usize| k as f32 / sym.len() as f32;
+    (0.38..=0.62).contains(&low)
+        && (2.2..=4.2).contains(&ratio)
+        && ring_dip(&v, c[0], c[1]) < 0.6
+        && (0.15..=0.35).contains(&share(both_low))
+        && (0.15..=0.35).contains(&share(both_high))
+}
+
 /// The carrier offset, Hz, from the strongest line in the symbols' 4th
 /// power, with no bar on its strength (a seed for a QPSK lock).
 fn squared_line(sym: &[Iq]) -> f32 {
@@ -1278,6 +1341,34 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
     if s2.inverted {
         // Measured on the conjugate: the offset in the VFO is its negative.
         id.carrier_offset_hz = id.carrier_offset_hz.map(|f| -f);
+    }
+
+    // 7a. Square 16QAM (the SCPC modems' — Comtech's among them): its 4th
+    //     power has a line, as QPSK's has, and its amplitudes fall in
+    //     rings 1 : √5 : 3, a quarter inside, so it was read QPSK when the
+    //     rings blur (noise, phase noise) and 16APSK when they do not.
+    //     Locked as 16QAM, its points' I and Q fall on two levels, 1 : 3,
+    //     equally often, and its decisions fit far better than the first
+    //     lock's.
+    if !is_s2
+        && matches!(
+            cst,
+            ConstellationGuess::Qpsk
+                | ConstellationGuess::Apsk16
+                | ConstellationGuess::MultiRing(_)
+                | ConstellationGuess::Unclear
+                | ConstellationGuess::PskUnclear
+        )
+    {
+        let seed = cfo.or_else(|| weak_s4_offset(&sym, rs)).map(|hz| hz / rs);
+        let q = lock_carrier(&sym, ConstellationGuess::Qam16, seed, None);
+        let half = q.symbols.len() / 2;
+        if q.mer_db > lock.mer_db + QAM16_MER_MARGIN && square_qam16(&q.symbols[half..]) {
+            cst = ConstellationGuess::Qam16;
+            id.constellation = Some(cst);
+            id.set_lock(&q, rs);
+            lock = q;
+        }
     }
 
     // 7b. An Inmarsat BGAN forward carrier: 16QAM at 151.2 kBd with its
@@ -2551,6 +2642,63 @@ mod tests {
             "{}",
             id.center_offset_hz
         );
+    }
+
+    /// Square 16QAM without any framing: read QPSK when noisy and 16APSK
+    /// when clean before it was looked for (issues 109, 110). Named 16QAM
+    /// from ~13 dB MER up, with a carrier offset and with phase noise.
+    #[test]
+    fn names_plain_square_16qam() {
+        use decsat_fec::Constellation;
+        for (noise, off, wander) in [
+            (0.15f32, 0.0, 0.0),
+            (0.3, 0.01, 0.0),
+            (0.45, 0.01, 0.0),
+            (0.25, 0.005, 0.01),
+        ] {
+            let mut x = generic_signal(&Constellation::qam16(), 60_000, 4, off, noise, 77);
+            // A random-walk phase (LNB phase noise), `wander` rad a sample.
+            let mut nz = Noise(5);
+            let mut ph = 0.0f32;
+            for s in &mut x {
+                ph += wander * nz.gauss().re;
+                *s *= Iq::from_polar(1.0, ph);
+            }
+            let id = identify(&x, 4.0);
+            assert_eq!(
+                id.constellation,
+                Some(ConstellationGuess::Qam16),
+                "noise {noise}, wander {wander}: {}",
+                id.summary()
+            );
+            assert!(id.carrier_locked, "{}", id.summary());
+        }
+    }
+
+    /// The 16QAM test leaves the constellations it is not alone: QPSK
+    /// (which a 16QAM decider fits perfectly turned 26.6°), 8PSK, 16APSK and
+    /// 32APSK, clean and noisy.
+    #[test]
+    fn other_constellations_are_not_16qam() {
+        use decsat_fec::Constellation;
+        for (name, cst) in [
+            ("QPSK", Constellation::qpsk()),
+            ("8PSK", Constellation::psk8()),
+            ("16APSK 2.75", Constellation::apsk16(2.75)),
+            ("16APSK 3.15", Constellation::apsk16(3.15)),
+            ("32APSK", Constellation::apsk32(2.84, 5.27)),
+        ] {
+            for noise in [0.05f32, 0.25, 0.5, 0.7] {
+                let x = generic_signal(&cst, 60_000, 4, 0.01, noise, 78);
+                let id = identify(&x, 4.0);
+                assert_ne!(
+                    id.constellation,
+                    Some(ConstellationGuess::Qam16),
+                    "{name}, noise {noise}: {}",
+                    id.summary()
+                );
+            }
+        }
     }
 
     #[test]
