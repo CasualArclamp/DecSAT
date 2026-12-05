@@ -81,6 +81,9 @@ pub struct DecodeArgs {
     /// Coded modems: the data's descrambler (see
     /// [`decsat_modem::scrambler::Spec`]); `None` to search.
     pub descrambler: Option<String>,
+    /// tpc: the modem's UW ([`decsat_modem::tpc2964::parse_uw`]); `None`
+    /// for the codes' own, and the blind search.
+    pub uw: Option<String>,
     pub out: Option<PathBuf>,
     pub fast: bool,
     pub e1_record: Option<u8>,
@@ -416,6 +419,10 @@ pub fn decode(a: DecodeArgs) -> Result<()> {
         decsat_modem::scrambler::Spec::parse(d)
             .map_err(|e| anyhow::anyhow!("--descrambler: {e}"))?;
         s.descrambler = d.clone();
+    }
+    if let Some(u) = &a.uw {
+        decsat_modem::tpc2964::parse_uw(u).map_err(|e| anyhow::anyhow!("--uw: {e}"))?;
+        s.tpc_uw = u.clone();
     }
     {
         use decsat_engine::psk::SymbolLabels;
@@ -910,9 +917,10 @@ pub(crate) fn report(st: &VfoStatus) {
     }
     if let Some(t) = &f.tpc {
         println!(
-            "tpc: {}UW {}, {}, structure {}, fit {:.0} %, {} frames ({} decoded, {} failed), BER {:.2e}, {} slips, {} UW misses{}",
+            "tpc: {}UW {}{}, {}, structure {}, fit {:.0} %, {} frames ({} decoded, {} failed), BER {:.2e}, {} slips, {} UW misses{}",
             t.code.map_or(String::new(), |c| format!("{}, ", c.name())),
             if t.uw_locked { "found" } else { "not found" },
+            t.uw.as_deref().map_or(String::new(), |u| format!(" ({u})")),
             t.orientation.as_deref().unwrap_or("-"),
             t.structure.as_deref().unwrap_or("not identified"),
             t.fit * 100.0,

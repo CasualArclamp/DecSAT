@@ -787,6 +787,8 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
                 let txt = match s.psk_modulation {
                     Some(Modulation::Bpsk) => "BPSK",
                     Some(Modulation::Psk8) => "8PSK",
+                    Some(Modulation::Qam8) => "8QAM",
+                    Some(Modulation::Qam16) => "16QAM",
                     Some(_) => "QPSK",
                     None => "auto (from Identify)",
                 };
@@ -797,7 +799,21 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
                         ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Bpsk), "BPSK");
                         ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Qpsk), "QPSK");
                         ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Psk8), "8PSK");
-                    });
+                        ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Qam8), "8QAM")
+                            .on_hover_text("Comtech's 8QAM rate-0.8 frame");
+                        ui.selectable_value(&mut s.psk_modulation, Some(Modulation::Qam16), "16QAM")
+                            .on_hover_text(
+                                "Comtech's 16QAM frame: framed and counted only                                  (its bit labels and code are not known)",
+                            );
+                    })
+                    .response
+                    .on_hover_text(
+                        "Set it when Identify names the modulation wrongly                          (16QAM read as QPSK, for example)",
+                    );
+                ui.end_row();
+
+                ui.label("Unique word");
+                uw_field(ui, &mut s.tpc_uw);
                 ui.end_row();
             }
 
@@ -2242,10 +2258,14 @@ fn tpc_card(ui: &mut Ui, st: &VfoStatus, kind: DecoderKind) {
                 good,
                 format!(
                     "{} · {}{}",
-                    match code {
-                        Some(Code::Comtech78) => "F8DD4258h every 16 320 bits",
-                        Some(Code::Comtech8Qam | Code::Comtech16Qam) => "52 symbols every 2092",
-                        _ => "F50B8h every 2964 bits",
+                    match (code, t.uw.as_deref()) {
+                        // The user's UW, or one found blind.
+                        (_, Some(uw)) => uw.to_string(),
+                        (Some(Code::Comtech78), _) => "F8DD4258h every 16 320 bits".into(),
+                        (Some(Code::Comtech8Qam | Code::Comtech16Qam), _) => {
+                            "52 symbols every 2092".into()
+                        }
+                        _ => "F50B8h every 2964 bits".into(),
                     },
                     t.orientation.as_deref().unwrap_or("?"),
                     if t.uw_misses > 0 {
@@ -4108,6 +4128,28 @@ fn descrambler_field(ui: &mut Ui, text: &mut String) {
 {}",
         decsat_engine::scrambler::SPEC_HELP
     ));
+}
+
+/// A TPC modem's unique word as text: empty takes the codes' own (and
+/// searches blind for an unknown one); red while it does not parse.
+fn uw_field(ui: &mut Ui, text: &mut String) {
+    let parsed = decsat_engine::parse_tpc_uw(text);
+    let empty = text.trim().is_empty();
+    let mut edit = egui::TextEdit::singleline(text)
+        .desired_width(150.0)
+        .hint_text("auto (standard, else blind)");
+    if !empty && parsed.is_err() {
+        edit = edit.text_color(Color32::from_rgb(230, 110, 110));
+    }
+    let help = "Empty: the codes' own UWs (TPC 2964 F50B8, TPC 7/8 F8DD4258).                 When neither is found, a UW is looked for blind: a run of bits that                 is the same in every frame, tried under each phase rotation until                 the frames decode.
+                Or type the modem's UW: hex (F50B8, 0xF50B8) or bits (0b1111…),                 8 to 32 bits, MSB first. It is looked for under every phase rotation.";
+    let r = ui.add(edit);
+    match parsed {
+        Err(e) if !empty => r.on_hover_text(format!("{e}
+
+{help}")),
+        _ => r.on_hover_text(help),
+    };
 }
 
 /// A "host:port" text box, red while it does not parse.

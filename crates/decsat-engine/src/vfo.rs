@@ -661,6 +661,12 @@ pub struct VfoSettings {
     /// ([`decsat_modem::scrambler::Spec`]); empty to search for it.
     #[serde(default)]
     pub descrambler: String,
+    /// TPC modems: a unique word in place of the codes' own, as text
+    /// ([`decsat_modem::tpc2964::parse_uw`]: hex or bits, 8 to 32 bits);
+    /// empty takes the codes' own, and looks for an unknown one blind when
+    /// those are not found.
+    #[serde(default)]
+    pub tpc_uw: String,
 }
 
 impl VfoSettings {
@@ -719,6 +725,7 @@ impl VfoSettings {
             record_dir: std::env::temp_dir(),
             bbframes: None,
             descrambler: String::new(),
+            tpc_uw: String::new(),
         }
     }
 }
@@ -1698,7 +1705,9 @@ impl Worker {
         let new_decoder = new.decoder != self.settings.decoder
             || new.symbol_rate != self.settings.symbol_rate
             || new.gold_code != self.settings.gold_code
-            || new.psk_modulation != self.settings.psk_modulation;
+            || new.psk_modulation != self.settings.psk_modulation
+            || decsat_modem::tpc2964::parse_uw(&new.tpc_uw).ok()
+                != decsat_modem::tpc2964::parse_uw(&self.settings.tpc_uw).ok();
         if rebuild_ddc {
             self.ddc = Ddc::new(
                 self.in_rate,
@@ -3595,6 +3604,7 @@ fn fec_output(s: &VfoSettings, ddc: &Ddc, plans: &Option<crate::plan_feed::PlanL
         voice_auto: s.voice_auto && s.decoder.plays_voice(),
         bbframes: s.bbframes.clone(),
         descrambler: s.descrambler.clone(),
+        tpc_uw: s.tpc_uw.clone(),
     }
 }
 

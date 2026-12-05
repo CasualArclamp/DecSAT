@@ -297,6 +297,12 @@ enum Command {
         /// way). See docs/manual/descramblers.md.
         #[arg(long)]
         descrambler: Option<String>,
+        /// tpc: the modem's unique word in place of the codes' own: hex
+        /// (F50B8, 0xF50B8) or bits (0b1111…), 8 to 32 bits, MSB first;
+        /// looked for under every phase rotation. Left out: the codes' own,
+        /// and an unknown UW looked for blind when those are not found.
+        #[arg(long)]
+        uw: Option<String>,
         /// Write the decoder's outputs (PCAP, TS, data, E1 audio) here.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -513,6 +519,7 @@ fn main() -> Result<()> {
             symbol_rate,
             modulation,
             descrambler,
+            uw,
             out,
             fast,
             e1_record,
@@ -566,6 +573,7 @@ fn main() -> Result<()> {
                 symbol_rate,
                 modulation,
                 descrambler,
+                uw,
                 out,
                 fast,
                 e1_record,

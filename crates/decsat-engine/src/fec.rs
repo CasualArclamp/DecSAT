@@ -1455,6 +1455,10 @@ pub struct FecOutput {
     /// text ([`decsat_modem::scrambler::Spec`]); empty or `auto` to search,
     /// text that does not parse searches too.
     pub descrambler: String,
+    /// TPC modems: the user's UW as text
+    /// ([`decsat_modem::tpc2964::parse_uw`]); empty (or text that does not
+    /// parse) takes the codes' own and searches blind for an unknown one.
+    pub tpc_uw: String,
 }
 
 /// Work handed to a VFO's threads (its blocks, its FEC frames or CID
@@ -3154,7 +3158,17 @@ fn run(
                         // TPC 2964, or Comtech TPC 7/8: the receiver keeps
                         // to the code whose UW it finds.
                         use decsat_modem::tpc2964::{Code, TpcRx, bits_per_symbol};
-                        let rx = tpc.get_or_insert_with(|| TpcRx::new(modulation));
+                        let rx = tpc.get_or_insert_with(|| {
+                            let uw_text = output.lock().unwrap().tpc_uw.clone();
+                            let mut rx = TpcRx::new(modulation);
+                            match decsat_modem::tpc2964::parse_uw(&uw_text) {
+                                Ok(uw) => rx.set_uw(uw),
+                                // No UW of the user's: the codes' own, and
+                                // an unknown one looked for blind.
+                                Err(_) => rx.set_blind_search(true),
+                            }
+                            rx
+                        });
                         rx.push(&symbols, &mut tpc_frames);
                         tpc_ok.extend_from_slice(rx.converged());
                         let (data, frame) = (rx.data_bits(), rx.frame_bits());
