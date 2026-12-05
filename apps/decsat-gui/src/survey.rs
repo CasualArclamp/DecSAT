@@ -24,8 +24,18 @@ use crate::carrier_caps::{self, Caps};
 /// Identify's answer is waited for this long, s.
 pub const IDENTIFY_SECS: f64 = 12.0;
 /// A provisional answer (too short a listen to rule DVB-S2 out) is taken
-/// after this long, s.
-pub const PROVISIONAL_SECS: f64 = 6.0;
+/// once the VFO has heard this much signal, s (`VfoStatus::listened_s`:
+/// Identify's look at an Inmarsat-C TDM's unique word comes at 6 s of
+/// signal, which a wall clock raced), or after [`PROVISIONAL_WALL_SECS`].
+pub const PROVISIONAL_SECS: f64 = 6.5;
+/// Wall time after which a provisional answer is taken however little
+/// signal the VFO has heard (a loaded machine), s.
+pub const PROVISIONAL_WALL_SECS: f64 = 10.0;
+
+/// Whether a provisional answer is to be taken now, `t` s after asking.
+pub fn take_provisional(st: &decsat_engine::VfoStatus, t: f64) -> bool {
+    !st.provisional || st.listened_s > PROVISIONAL_SECS || t > PROVISIONAL_WALL_SECS
+}
 /// A carrier that has locked is watched this long more, s: what it carries
 /// shows.
 pub const DWELL_SECS: f64 = 6.0;
@@ -373,7 +383,7 @@ impl Survey {
                     let answer = st
                         .identification
                         .as_ref()
-                        .filter(|_| !st.provisional || t > PROVISIONAL_SECS);
+                        .filter(|_| take_provisional(st, t));
                     if let Some(id_) = answer {
                         p.ident = Some(id_.clone());
                         match pick(id_) {

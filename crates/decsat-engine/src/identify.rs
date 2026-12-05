@@ -55,6 +55,46 @@ const BGAN_RATE_TOLERANCE: f64 = 0.02;
 /// How near 1200 Bd a carrier's rate must be for the Inmarsat-C unique-word
 /// test.
 const STDC_RATE_TOLERANCE: f64 = 0.02;
+/// A carrier read at 1200 Bd (or a multiple), or as a beacon, but not
+/// named an Inmarsat-C TDM, is looked at again after this much signal, s:
+/// the unique-word test needs 24 rows (3.24 s). See the Identify VFO.
+pub const STDC_LISTEN_S: f64 = 6.0;
+/// The highest multiple of 1200 Bd a TDM's rate is taken for: its square
+/// pulses' comb has lines at every multiple, and live (an RTL-SDR at 2.4
+/// MS/s) one TDM's 6 s windows read 2400 or 3600 Bd one time in five.
+const STDC_MULTIPLE: f64 = 4.0;
+
+/// Whether `rs` is Inmarsat-C's 1200 Bd, or a multiple of it up to
+/// [`STDC_MULTIPLE`] (a harmonic of its comb taken for the rate): the
+/// rates the unique word is looked for at.
+pub fn stdc_rate_or_multiple(rs: f64) -> bool {
+    let k = (rs / decsat_stdc::SYMBOL_RATE).round();
+    (1.0..=STDC_MULTIPLE).contains(&k)
+        && (rs / (k * decsat_stdc::SYMBOL_RATE) - 1.0).abs() < STDC_RATE_TOLERANCE
+}
+
+/// A VFO at most this wide, Hz, has the Inmarsat-C unique word looked for
+/// at 1200 Bd whatever rate was measured in it: live (an RTL-SDR at 2.4
+/// MS/s, a scan's 2–7 kHz VFOs), a TDM's rate came out at 3.3–3.7×
+/// 1200 Bd as well as at multiples. A chance match is under 1e-3.
+const STDC_VFO_MAX_HZ: f64 = 12_000.0;
+/// Signal a look needs, s, for the unique word to be looked for at 1200
+/// Bd in a carrier measured at another rate: 24 rows (3.24 s) after the
+/// timing loop's pull-in is dropped (a fifth).
+const STDC_RETIME_S: f64 = 4.2;
+
+/// Whether an Identify VFO's result is worth a look at the unique word's
+/// length ([`STDC_LISTEN_S`]): a rate of 1200 Bd or a multiple, or any
+/// rate in a VFO no wider than [`STDC_VFO_MAX_HZ`].
+pub fn stdc_candidate(rs: Option<f64>, vfo_bandwidth_hz: f64) -> bool {
+    rs.is_some_and(|rs| stdc_rate_or_multiple(rs) || stdc_narrow_vfo(vfo_bandwidth_hz))
+}
+
+/// Whether a VFO is narrow enough ([`STDC_VFO_MAX_HZ`]) for the unique
+/// word to be looked for in it whatever it reads as.
+pub fn stdc_narrow_vfo(vfo_bandwidth_hz: f64) -> bool {
+    vfo_bandwidth_hz <= STDC_VFO_MAX_HZ
+}
 
 /// Where a symbol-rate figure came from, best last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1449,22 +1489,28 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
         .flatten();
     let mut stdc_rate = None;
     if let Some(b) = beacon.filter(|b| b.telemetry.is_some()) {
-        // "Telemetry" at Inmarsat-C's 1200 bit/s, under a line in the VFO:
-        // live (an RTL-SDR at 2.4 MS/s), two LES TDMs read so. Their unique
-        // word decides.
-        if b.telemetry
-            .as_ref()
-            .is_some_and(|t| (t.1 / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE)
+        // An LES TDM under a line in the VFO can read as a beacon: live (an
+        // RTL-SDR at 2.4 MS/s) three did, their "telemetry" at 60 or 1200
+        // bit/s from look to look. The unique word decides: the look
+        // without the beacon test, and if that names no TDM yet but either
+        // rate is Inmarsat-C's, the verdict carries 1200 Bd so the VFO
+        // looks again longer. (That look need not measure 1200 Bd itself:
+        // on LES 112 it once made 4800 Bd of it.)
+        let near = stdc_rate_or_multiple;
+        let other = identify_with(x, rate, bandwidth, false);
+        if matches!(&other.verdict, Verdict::NotDvbS2 { hint } if names_stdc(hint)) {
+            return other;
+        }
+        // A look shorter than the unique word's listen: once more, at
+        // that length, whatever rates it read (live, LES 145's
+        // "telemetry" came out at 60 bit/s, and the other look's rate at
+        // a multiple not looked for).
+        let short = (x.len() as f64) < (STDC_LISTEN_S - 0.5) * rate;
+        if short
+            || other.symbol_rate.is_some_and(near)
+            || b.telemetry.as_ref().is_some_and(|t| near(t.1))
         {
-            let other = identify_with(x, rate, bandwidth, false);
-            if matches!(&other.verdict, Verdict::NotDvbS2 { hint } if names_stdc(hint)) {
-                return other;
-            }
-            // Too short a look for the unique word: the beacon verdict
-            // carries the 1200 Bd measured, so the VFO looks again longer.
-            stdc_rate = other
-                .symbol_rate
-                .filter(|rs| (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE);
+            stdc_rate = Some(decsat_stdc::SYMBOL_RATE);
         }
         let mut id = Identification::bare(
             Verdict::NotDvbS2 {
@@ -1505,7 +1551,11 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     // or symbol rate to demodulate at. Unless the "gaps" are the nulls of
     // one carrier of square pulses (sinc²: an Inmarsat-C TDM in a VFO wide
     // enough for its sidelobes).
-    if band.gap && !square_pulses(x, rate, band.center_hz) {
+    // In a narrow VFO, an Inmarsat-C TDM beside another line is looked for
+    // first, at the VFO's centre and at the band's: found, the look goes
+    // on (step 7c names it).
+    let narrow_tdm = || stdc_in_narrow_vfo(x, rate, bandwidth, band.center_hz).is_some();
+    if band.gap && !square_pulses(x, rate, band.center_hz) && !narrow_tdm() {
         return Identification::bare(
             Verdict::NotDvbS2 {
                 hint: SEVERAL_CARRIERS.into(),
@@ -1663,33 +1713,75 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     //     word, either sign. Locked as BPSK here whatever the guess (its
     //     square pulses' envelope reads QPSK or "modulated" at times), and
     //     found, the UW outranks the PLHEADER-like and code verdicts below.
-    let stdc = (!is_s2
-        && bgan.is_none()
-        && (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE)
-        .then(|| {
-            let b = if cst == ConstellationGuess::Bpsk {
-                None
-            } else {
-                Some(lock_carrier(
-                    &sym,
-                    ConstellationGuess::Bpsk,
-                    cfo.map(|hz| hz / rs),
-                    None,
-                ))
-            };
-            let l = b.as_ref().unwrap_or(&lock);
-            let (re, im) = l
-                .symbols
-                .iter()
-                .fold((0.0, 0.0), |(a, b), s| (a + s.re * s.re, b + s.im * s.im));
-            let soft: Vec<f32> = l
-                .symbols
-                .iter()
-                .map(|s| if re >= im { s.re } else { s.im })
-                .collect();
-            decsat_stdc::find_rows(&soft).map(|m| (m, b))
+    //     A DVB-S2 header "confirmed" at 1200 Bd does not stop the test
+    //     (one live 6 s look at a TDM read DVB-S2 32APSK): the unique
+    //     word's chance of passing on other data is under 1e-3. At a
+    //     multiple of 1200 Bd (a harmonic of the square pulses' comb taken
+    //     for the rate), the carrier is timed again at 1200 Bd for it.
+    //     In a narrow VFO it is timed again at 1200 Bd whatever the rate.
+    let at_1200 = (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE;
+    let retime = !at_1200
+        && !is_s2
+        && (stdc_rate_or_multiple(rs) || bandwidth.is_some_and(stdc_narrow_vfo))
+        && x.len() as f64 >= STDC_RETIME_S * rate
+        && rate / decsat_stdc::SYMBOL_RATE >= 2.0;
+    let unique_word = |sym: &[Iq], lock: &CarrierLock, cst: ConstellationGuess, rs: f64| {
+        // A lock of its own unless the one in hand is plain BPSK (not
+        // steered by DVB-S2 headers, which a TDM's data can mimic).
+        let b = (cst != ConstellationGuess::Bpsk || is_s2)
+            .then(|| lock_carrier(sym, ConstellationGuess::Bpsk, cfo.map(|hz| hz / rs), None));
+        let l = b.as_ref().unwrap_or(lock);
+        match stdc_rows(l) {
+            Some(m) => Some((m, b)),
+            None => stdc_rows_half_off(sym, l).map(|(m, l2)| (m, Some(l2))),
+        }
+    };
+    let stdc = if bgan.is_some() {
+        None
+    } else if at_1200 {
+        unique_word(&sym, &lock, cst, rs)
+    } else if retime {
+        let rs1 = decsat_stdc::SYMBOL_RATE;
+        let sym1 = symbols_at(&bb, rate, rs1, 0.35);
+        let lock1 = lock_carrier(
+            &sym1,
+            ConstellationGuess::Bpsk,
+            cfo.map(|hz| hz / rs1),
+            None,
+        );
+        unique_word(&sym1, &lock1, ConstellationGuess::Bpsk, rs1).map(|(m, l)| {
+            rs = rs1;
+            id.symbol_rate = Some(rs);
+            id.roll_off = Some(RollOff::R35);
+            sym = sym1;
+            (m, Some(l.unwrap_or(lock1)))
         })
-        .flatten();
+    } else {
+        None
+    };
+    // Not found at the rate measured: in a narrow VFO, at 1200 Bd as it
+    // is, then with a line beside it taken out.
+    let stdc = stdc.or_else(|| {
+        if is_s2 && !at_1200 || bgan.is_some() {
+            return None;
+        }
+        let (m, l, centre) = stdc_in_narrow_vfo(x, rate, bandwidth, band.center_hz)?;
+        rs = decsat_stdc::SYMBOL_RATE;
+        id.symbol_rate = Some(rs);
+        id.roll_off = Some(RollOff::R35);
+        sym = l.symbols.clone();
+        // The lock's frequency is from `centre`, not the band's centre.
+        let shift = (centre - band.center_hz) / rs;
+        Some((
+            m,
+            Some(CarrierLock {
+                freq_cycles: l.freq_cycles + shift,
+                ..l
+            }),
+        ))
+    });
+    // Named by its unique word, it is not DVB-S2 whatever a header said.
+    let is_s2 = is_s2 && stdc.is_none();
     let stdc = stdc.map(|(m, b)| {
         if let Some(b) = b {
             lock = b;
@@ -1958,6 +2050,122 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
 
 /// Locked symbols kept for the constellation display.
 const DISPLAY_SYMBOLS: usize = 3000;
+
+/// The Inmarsat-C unique word in a BPSK lock's soft symbols (from the axis
+/// with more energy).
+fn stdc_rows(l: &CarrierLock) -> Option<decsat_stdc::RowMatch> {
+    let (re, im) = l
+        .symbols
+        .iter()
+        .fold((0.0, 0.0), |(a, b), s| (a + s.re * s.re, b + s.im * s.im));
+    let soft: Vec<f32> = l
+        .symbols
+        .iter()
+        .map(|s| if re >= im { s.re } else { s.im })
+        .collect();
+    decsat_stdc::find_rows(&soft)
+}
+
+/// The unique word, `l` missing it, in BPSK locks half the symbol rate
+/// either side of it. Locked half the rate off, BPSK still looks locked,
+/// every other symbol turned over, and the unique word's pairs of equal
+/// symbols are then unequal: live, a CW line beside LES 112 pulled the
+/// coarse estimate so (+292 Hz where it was −295) in 8 of 21 looks.
+fn stdc_rows_half_off(sym: &[Iq], l: &CarrierLock) -> Option<(decsat_stdc::RowMatch, CarrierLock)> {
+    [0.5, -0.5].into_iter().find_map(|half| {
+        let l2 = lock_carrier(
+            sym,
+            ConstellationGuess::Bpsk,
+            Some(l.freq_cycles + half),
+            None,
+        );
+        stdc_rows(&l2).map(|m| (m, l2))
+    })
+}
+
+/// The unique word in `x` with `centre_hz` brought to DC, timed at 1200
+/// Bd, and the lock that found it.
+fn stdc_at(x: &[Iq], rate: f64, centre_hz: f64) -> Option<(decsat_stdc::RowMatch, CarrierLock)> {
+    let mut bb = x.to_vec();
+    mix_down(&mut bb, rate, centre_hz);
+    let sym = symbols_at(&bb, rate, decsat_stdc::SYMBOL_RATE, 0.35);
+    if sym.is_empty() {
+        return None;
+    }
+    // Seeded from the squared spectrum's line: a TDM a couple of hundred
+    // Hz off the centre is beyond the loop's pull-in.
+    let (_, cfo) = classify_constellation(&sym, decsat_stdc::SYMBOL_RATE);
+    let l = lock_carrier(
+        &sym,
+        ConstellationGuess::Bpsk,
+        cfo.map(|hz| hz / decsat_stdc::SYMBOL_RATE),
+        None,
+    );
+    match stdc_rows(&l) {
+        Some(m) => Some((m, l)),
+        None => stdc_rows_half_off(&sym, &l),
+    }
+}
+
+/// An Inmarsat-C TDM in a narrow VFO that the look at its measured rate
+/// missed: at 1200 Bd at the VFO's centre and at the band's, then the same
+/// with the strongest narrow line taken out. Live, a CW line beside LES
+/// 145 read as a beacon, as more than one carrier, or (the BPSK lock
+/// pulled onto it) as data with no unique word, in 16 of 21 looks.
+/// Gives the match, its lock, and the centre the lock is from.
+fn stdc_in_narrow_vfo(
+    x: &[Iq],
+    rate: f64,
+    bandwidth: Option<f64>,
+    band_centre_hz: f64,
+) -> Option<(decsat_stdc::RowMatch, CarrierLock, f64)> {
+    let bw = bandwidth.filter(|&b| stdc_narrow_vfo(b))?;
+    if (x.len() as f64) < STDC_RETIME_S * rate {
+        return None;
+    }
+    let centres = [0.0, band_centre_hz];
+    let at = |x: &[Iq]| {
+        centres
+            .iter()
+            .find_map(|&c| stdc_at(x, rate, c).map(|(m, l)| (m, l, c)))
+    };
+    at(x).or_else(|| {
+        let line = crate::beacon::carrier::find_line(x, rate, bw)?;
+        at(&cancel_line(x, rate, line.offset_hz))
+    })
+}
+
+/// `x` with a narrow line at `freq_hz` taken out: its complex amplitude,
+/// averaged over [`LINE_AVERAGE_S`] (a drifting line's ±25 Hz), taken
+/// away.
+fn cancel_line(x: &[Iq], rate: f64, freq_hz: f64) -> Vec<Iq> {
+    let mut m = x.to_vec();
+    mix_down(&mut m, rate, freq_hz);
+    let n = ((LINE_AVERAGE_S * rate) as usize).clamp(1, m.len().max(1));
+    // Running sums for a centred moving average.
+    let mut acc = Vec::with_capacity(m.len() + 1);
+    let mut s = num_complex::Complex64::new(0.0, 0.0);
+    acc.push(s);
+    for v in &m {
+        s += num_complex::Complex64::new(v.re as f64, v.im as f64);
+        acc.push(s);
+    }
+    let len = m.len();
+    let mut out: Vec<Iq> = (0..len)
+        .map(|k| {
+            let lo = k.saturating_sub(n / 2);
+            let hi = (lo + n).min(len);
+            let lo = hi.saturating_sub(n);
+            let avg = (acc[hi] - acc[lo]) / (hi - lo) as f64;
+            m[k] - Iq::new(avg.re as f32, avg.im as f32)
+        })
+        .collect();
+    mix_down(&mut out, rate, -freq_hz);
+    out
+}
+
+/// How long [`cancel_line`] averages a line's amplitude over, s.
+const LINE_AVERAGE_S: f64 = 0.02;
 
 /// `bb` (a carrier at DC, `rate` samples a second) matched-filtered and
 /// timed at `rs`, levelled, the pull-in dropped — as Identify's main look
@@ -2831,6 +3039,68 @@ mod tests {
         assert_eq!(id.constellation, Some(ConstellationGuess::Bpsk));
         let rs = id.symbol_rate.expect("symbol rate");
         assert!((rs / 1200.0 - 1.0).abs() < 0.005, "{rs}");
+    }
+
+    /// A TDM with a strong CW line beside it, in a narrow VFO (LES 145
+    /// live: the line read as a beacon, as a second carrier, or pulled the
+    /// lock onto itself), is still named by its unique word.
+    #[test]
+    fn a_tdm_beside_a_line_in_a_narrow_vfo() {
+        let (mut x, rate) = stdc_signal(true, 10.0, 35);
+        // A third of the power in a line 200 Hz below the TDM (at +300),
+        // as live (a line of two thirds is still too much).
+        let w = std::f64::consts::TAU * 100.0 / rate;
+        for (k, v) in x.iter_mut().enumerate() {
+            *v += Iq::from_polar(0.7, (w * k as f64) as f32);
+        }
+        // Six seconds, as the VFO's second look.
+        let x = &x[..(6.0 * rate) as usize];
+        let id = identify_in(x, rate, Some(6000.0));
+        match &id.verdict {
+            Verdict::NotDvbS2 { hint } => assert!(names_stdc(hint), "{}", id.summary()),
+            v => panic!("expected not-DVB-S2, got {v:?}"),
+        }
+        let rs = id.symbol_rate.expect("symbol rate");
+        assert!((rs / 1200.0 - 1.0).abs() < 0.005, "{rs}");
+    }
+
+    /// BPSK locked half the symbol rate off reads every other symbol
+    /// turned over; the unique word is found locked again either side.
+    #[test]
+    fn a_lock_half_the_rate_off_is_put_right() {
+        use decsat_stdc::frame::{FRAME_BYTES, encode};
+        let mut nz = Noise(36);
+        let mut b = [0u8; FRAME_BYTES];
+        b.iter_mut().for_each(|x| *x = (nz.uniform() * 256.0) as u8);
+        // Turning over every other symbol is a shift of half a cycle a
+        // symbol.
+        let sym: Vec<Iq> = encode(&b)
+            .iter()
+            .enumerate()
+            .map(|(k, &s)| Iq::new(if k % 2 == 0 { s } else { -s }, 0.0) + nz.gauss() * 0.2)
+            .collect();
+        let l = lock_carrier(&sym, ConstellationGuess::Bpsk, Some(0.0), None);
+        assert!(stdc_rows(&l).is_none(), "the pairs are unequal");
+        let (m, l2) = stdc_rows_half_off(&sym, &l).expect("found half a rate off");
+        assert!(m.rows * 10 >= m.of * 9, "{m:?}");
+        assert!(
+            (l2.freq_cycles.abs() - 0.5).abs() < 0.01,
+            "{}",
+            l2.freq_cycles
+        );
+    }
+
+    #[test]
+    fn stdc_rates_and_multiples() {
+        for rs in [1200.0, 1195.0, 2400.0, 3600.0, 4790.0] {
+            assert!(stdc_rate_or_multiple(rs), "{rs}");
+        }
+        for rs in [1000.0, 1800.0, 4000.0, 6000.0, 600.0] {
+            assert!(!stdc_rate_or_multiple(rs), "{rs}");
+        }
+        assert!(stdc_candidate(Some(4000.0), 6000.0));
+        assert!(!stdc_candidate(Some(4000.0), 30_000.0));
+        assert!(!stdc_candidate(None, 6000.0));
     }
 
     /// BPSK of square pulses at 1200 Bd without the unique word is not

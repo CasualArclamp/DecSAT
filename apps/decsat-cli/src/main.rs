@@ -708,14 +708,18 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
     let t_id = Instant::now();
     while found.iter().any(Option::is_none) && t0.elapsed().as_secs_f64() < timeout {
         for (i, &id) in ids.iter().enumerate() {
-            // A provisional answer (too short a listen) is taken only after
-            // a while, as the GUI's survey does: the file is read faster
-            // than real time, so the longer listen usually comes first. A
-            // slow carrier's first 2 s can miss what the longer listen sees
-            // (a weak Inmarsat-C TDM's rate).
+            // A provisional answer (too short a listen) is taken only once
+            // the VFO has heard a while of signal, as the GUI's survey
+            // does: a slow carrier's first 2 s can miss what the longer
+            // listen sees (a weak Inmarsat-C TDM's rate, a TDM's unique
+            // word). Signal time, not wall time: with 17 VFOs on a 2.4 MS/s
+            // capture, 8 s of wall time once gave each under 2 s of signal.
+            // Wall time only as the last resort.
             if found[i].is_none()
                 && let Some(st) = eng.vfo_status(id)
-                && (!st.provisional || t_id.elapsed() > SCAN_PROVISIONAL)
+                && (!st.provisional
+                    || st.listened_s > SCAN_PROVISIONAL_S
+                    || t_id.elapsed() > SCAN_PROVISIONAL_WALL)
                 && let Some(ident) = st.identification
             {
                 println!("  #{i}  {}", ident.summary());
@@ -926,9 +930,12 @@ fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engi
     kept
 }
 
-/// How long `scan` waits for Identify's longer listen before it takes a
-/// provisional answer.
-const SCAN_PROVISIONAL: std::time::Duration = std::time::Duration::from_secs(8);
+/// How much signal a VFO hears, s, before `scan` takes a provisional
+/// answer instead of waiting for Identify's longer listen.
+const SCAN_PROVISIONAL_S: f64 = 8.0;
+/// Wall time after which a scan takes a provisional answer anyway (before
+/// its 30 s default timeout gives up).
+const SCAN_PROVISIONAL_WALL: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How often `scan --decode` reports each carrier's progress.
 const SCAN_PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);

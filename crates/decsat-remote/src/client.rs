@@ -915,6 +915,7 @@ fn vfo_status(w: VfoWire, ts: Option<TsView>, v: &LocalVfo) -> VfoStatus {
         identification,
         progress: w.progress,
         provisional: w.provisional,
+        listened_s: w.listened_s,
         lock: w.lock,
         frames: w.frames,
         lock_losses: w.lock_losses,

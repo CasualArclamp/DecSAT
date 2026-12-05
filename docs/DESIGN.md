@@ -916,11 +916,41 @@ each. Nothing else is named. What was found:
    rate came before Identify's long listen (two DVB-S2 frames, ~61 s at
    1200 Bd), so every TDM was judged on its 1.6 s first look, too short
    for the unique word. A 1200 Bd carrier not named at first is now
-   looked at again after 6 s (`STDC_LISTEN_S`): the NCS and eight of the
-   ten TDMs are named. Two read as beacons (a carrier line in the VFO,
-   the TDM taken for 1200 bit/s telemetry); the unique word now outranks
-   that, which named LES 145. LES 112 still reads as a beacon there (its
-   first look's rate came out 4800 Bd): to look at.
+   looked at again after 6 s (`STDC_LISTEN_S`), and `scan` (and the
+   GUI's survey) wait for a provisional answer in signal heard
+   (`VfoStatus::listened_s`), not wall time: with 17 VFOs, 8 s of wall
+   time once gave each under 2 s of signal. **Detection fixed
+   2026-12-05:** six scans of the 12-minute capture, all eleven STD-C
+   carriers named every time, nothing else named; the 625 and 78 kS/s
+   recordings as in step 3. Windows of 8.5 s, every 5 s over 100 s, on
+   LES 112, LES 145, LES 104 and the NCS: 21 of 21 each (LES 112 had
+   been 13, LES 145 5). What had gone wrong, each seen live:
+   - **A harmonic for the rate.** The square pulses' comb put a 2 s
+     look's rate at 2400 or 3600 Bd, and other narrow carriers' at 3.3–
+     3.7× 1200 Bd. In a VFO up to 12 kHz wide the unique word is now
+     looked for at 1200 Bd whatever rate was read (timed again from the
+     baseband once there are 4.2 s of signal), and the 6 s look is asked
+     for too. A chance match stays under 1e-3.
+   - **A lock half the rate off.** BPSK locked 600 Hz off still looks
+     locked, every other symbol turned over, so the unique word's equal
+     pairs read unequal (LES 112: a CW line beside it pulled the coarse
+     estimate to +292 Hz where it was −295, 8 looks of 21). Missed, it
+     is locked again half a cycle a symbol either side.
+   - **A line beside the TDM.** LES 145 (and LES 112) have a narrow line
+     a few hundred Hz to one side holding a third of the VFO's power: it
+     read as a beacon with "telemetry" at 60 or 1200 bit/s, as more than
+     one carrier, or pulled the lock onto itself. A beacon verdict from a
+     short look now gets the 6 s look, and a beacon or "more than one
+     carrier" in a narrow VFO has the unique word looked for first: at
+     1200 Bd at the VFO's centre and the band's, the lock seeded from the
+     squared spectrum (unseeded, the TDM 200 Hz off was past its
+     pull-in), then with the line taken out (its amplitude averaged over
+     20 ms and subtracted).
+   - **DVB-S2 from TDM data.** One 6 s look at LES 104 "confirmed"
+     DVB-S2 32APSK 4/5 at 1.2 kS/s. At 1200 Bd the unique word is looked
+     for even then (with a plain BPSK lock, not one steered by the
+     headers) and outranks it, and a DVB-S2 verdict at 1200 Bd from a
+     look shorter than 6 s gets the 6 s look.
 6. The content classifier, with its test set.
 7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),
    features table, STATUS.

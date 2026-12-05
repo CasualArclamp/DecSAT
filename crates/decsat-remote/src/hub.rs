@@ -716,6 +716,7 @@ fn vfo_wire(id: u32, s: &VfoStatus, points: usize) -> VfoWire {
         id_symbols,
         progress: s.progress,
         provisional: s.provisional,
+        listened_s: s.listened_s,
         lock: s.lock,
         frames: s.frames,
         lock_losses: s.lock_losses,

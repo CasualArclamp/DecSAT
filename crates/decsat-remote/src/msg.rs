@@ -320,6 +320,7 @@ pub struct VfoWire {
     pub id_symbols: Scatter,
     pub progress: f32,
     pub provisional: bool,
+    pub listened_s: f64,
     pub lock: Option<LockState>,
     pub frames: u64,
     pub lock_losses: u64,

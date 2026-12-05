@@ -766,6 +766,10 @@ pub struct VfoStatus {
     /// Identify's last answer came from too short a listen to rule DVB-S2
     /// out at the symbol rate it found; a longer listen is under way.
     pub provisional: bool,
+    /// Signal Identify has heard since the VFO started or was retuned, s:
+    /// a provisional answer is waited for in signal time, not wall time
+    /// (a scan or a loaded machine runs slower or faster than real time).
+    pub listened_s: f64,
     pub lock: Option<LockState>,
     pub frames: u64,
     pub lock_losses: u64,
@@ -1141,18 +1145,17 @@ fn enough_frames(out_rate: f64, rs: f64) -> usize {
     (symbols * out_rate / rs) as usize
 }
 
-/// A carrier at Inmarsat-C's 1200 Bd not named by the first look is
-/// looked at again after this much signal, s, before the long listen for
-/// frame headers: the unique-word test needs 24 rows (3.24 s), and the
-/// long listen (two of DVB-S2's longest frames, about 61 s at 1200 Bd)
-/// came too late for a scan of a 2.4 MS/s capture, which takes a
-/// provisional answer after 8 s of its own time.
-const STDC_LISTEN_S: f64 = 6.0;
+// A carrier at Inmarsat-C's 1200 Bd not named by the first look is
+// looked at again after [`crate::identify::STDC_LISTEN_S`] of signal,
+// before the long listen for frame headers (two of DVB-S2's longest
+// frames, about 61 s at 1200 Bd), which came too late for a scan of a
+// 2.4 MS/s capture.
+use crate::identify::STDC_LISTEN_S;
 
-/// Whether `rs` is Inmarsat-C's symbol rate, as Identify's unique-word
-/// test takes it.
+/// Whether `rs` is Inmarsat-C's symbol rate or a multiple Identify takes
+/// for it, as its unique-word test does.
 fn stdc_rate(rs: f64) -> bool {
-    (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < 0.02
+    crate::identify::stdc_rate_or_multiple(rs)
 }
 
 /// Pause between Identify checks once it has a confident answer.
@@ -1167,6 +1170,8 @@ enum Decoder {
         target: usize,
         /// The last result came from too short a listen to rule DVB-S2 out.
         provisional: bool,
+        /// Samples gathered since the decoder started.
+        heard: usize,
         /// Demodulating live between identifications.
         live: Option<LiveView>,
     },
@@ -1576,6 +1581,7 @@ impl Worker {
                 rest_until: None,
                 target: first_look(ddc.out_rate()),
                 provisional: false,
+                heard: 0,
                 live: None,
             },
             DecoderKind::Spectrum => Decoder::Spectrum,
@@ -2052,6 +2058,7 @@ impl Worker {
                 rest_until,
                 target,
                 provisional,
+                heard,
                 live,
             } => {
                 // Between identifications the last result drives a live
@@ -2077,23 +2084,43 @@ impl Worker {
                     return;
                 }
                 buf.extend_from_slice(&self.bb);
+                *heard += self.bb.len();
                 if buf.len() >= *target {
                     let id = identify_in(buf, out_rate, Some(self.settings.bandwidth_hz));
                     // DVB-S2, or an Inmarsat-C TDM by its unique word: sure
                     // already, no longer listen needed.
+                    // At 1200 Bd, the unique-word test's listen first.
+                    let stdc_n = (STDC_LISTEN_S * out_rate) as usize;
+                    // DVB-S2 found at 1200 Bd in a look too short for the
+                    // unique word is looked at again (live, a TDM's 1.6 s
+                    // once read DVB-S2 32APSK).
                     let is_s2 = match &id.verdict {
-                        Verdict::DvbS2(_) => true,
+                        Verdict::DvbS2(_) => {
+                            !(id.symbol_rate.is_some_and(stdc_rate) && buf.len() < stdc_n)
+                        }
                         Verdict::NotDvbS2 { hint } => crate::names_stdc(hint),
                         _ => false,
                     };
-                    // At 1200 Bd, the unique-word test's listen first.
-                    let stdc_n = (STDC_LISTEN_S * out_rate) as usize;
-                    let needed = id.symbol_rate.map(|rs| {
-                        if stdc_rate(rs) && buf.len() < stdc_n {
-                            stdc_n
-                        } else {
-                            enough_frames(out_rate, rs)
-                        }
+                    // A beacon's rate is its telemetry's: a look for the
+                    // unique word, but no listen for frame headers.
+                    // "More than one carrier" in a narrow VFO from a short
+                    // look: a TDM beside a line may be named at 6 s.
+                    let several = matches!(&id.verdict, Verdict::NotDvbS2 { hint }
+                        if hint == crate::identify::SEVERAL_CARRIERS)
+                        && crate::identify::stdc_narrow_vfo(self.settings.bandwidth_hz)
+                        && buf.len() < stdc_n;
+                    let needed = if several { Some(stdc_n) } else { None }.or_else(|| {
+                        id.symbol_rate.and_then(|rs| {
+                            if crate::identify::stdc_candidate(Some(rs), self.settings.bandwidth_hz)
+                                && buf.len() < stdc_n
+                            {
+                                Some(stdc_n)
+                            } else if id.beacon.is_some() {
+                                None
+                            } else {
+                                Some(enough_frames(out_rate, rs))
+                            }
+                        })
                     });
                     match needed {
                         // Not DVB-S2, but the listen was too short to see two
@@ -2725,6 +2752,7 @@ impl Worker {
         st.modcods = self.modcods.clone();
         st.last_modcod = self.last_modcod;
         st.progress = 0.0;
+        st.listened_s = 0.0;
         st.lock = None;
         st.recording = None;
         st.recording_active = false;
@@ -2743,11 +2771,13 @@ impl Worker {
                 buf,
                 target,
                 provisional,
+                heard,
                 live,
                 ..
             } => {
                 st.progress = buf.len() as f32 / (*target).max(1) as f32;
                 st.provisional = *provisional;
+                st.listened_s = *heard as f64 / out_rate;
                 st.message = match &self.identification {
                     Some(id) if *provisional => format!(
                         "{} — provisional: listening longer for frame headers",
