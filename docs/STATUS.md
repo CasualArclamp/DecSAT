@@ -6580,6 +6580,10 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
 - **Demodulator** (`decsat-engine::stdc`, `--decoder stdc`): carrier from
   the squared spectrum, then `PskDemod` at 1200 Bd with a narrow loop.
   Live from rtl_tcp on the NCS and LES 112.
+- **Frames at the ends:** the frame a stream starts or ends inside is
+  decoded from the part that came (at least 60 %), the rest as erasures,
+  if its frame number fits; on a live 10-minute cut, one more frame at
+  each end of every carrier, every packet's checksum good.
 - **Detection:** Identify names a carrier by its unique word at 1200 Bd,
   with a second look after 6 s of signal. All 16 Inmarsat-C carriers of a
   live 2.4 MS/s capture (the NCS and 15 LES TDMs) named in 3 of 3 scans;

@@ -340,15 +340,7 @@ impl StdcSession {
             ));
         }
         let frames = std::mem::take(&mut self.frames);
-        for f in &frames {
-            self.on_frame(f);
-            if let Some((file, _, n)) = &mut self.file
-                && file.write_all(&f.bytes).is_ok()
-            {
-                *n += 1;
-            }
-        }
-        self.pending.extend(frames);
+        self.take(frames);
         // Messages time out even when no frame comes.
         self.tick();
 
@@ -365,6 +357,19 @@ impl StdcSession {
             self.deframer = Deframer::new();
             self.view.searching = true;
         }
+    }
+
+    /// Frames the deframer found: logged, recorded, their packets read.
+    fn take(&mut self, frames: Vec<Frame>) {
+        for f in &frames {
+            self.on_frame(f);
+            if let Some((file, _, n)) = &mut self.file
+                && file.write_all(&f.bytes).is_ok()
+            {
+                *n += 1;
+            }
+        }
+        self.pending.extend(frames);
     }
 
     /// The carrier's offset from the line of the squared signal.
@@ -463,6 +468,14 @@ impl StdcSession {
             100.0 * f.channel_ber(),
             f.bytes[0]
         );
+        let text = if f.partial() {
+            format!(
+                "{text} · {:.0} % of it received (the stream starts or ends inside it), the rest decoded as erasures",
+                100.0 * f64::from(f.known_symbols) / decsat_stdc::frame::CODED_SYMBOLS as f64
+            )
+        } else {
+            text
+        };
         self.log(text);
         self.on_packets(f, number);
     }
@@ -690,12 +703,17 @@ pub fn message_record(m: &Message) -> serde_json::Value {
 }
 
 impl Drop for StdcSession {
-    /// Nothing is lost at the end: messages still open are closed and
-    /// recorded.
+    /// Nothing is lost at the end: the frame the stream ended inside is
+    /// decoded if enough of it came, and messages still open are closed
+    /// and recorded.
     fn drop(&mut self) {
         if self.records.is_none() {
             return;
         }
+        // The frame the stream ended inside, if enough of it came.
+        let mut last = Vec::new();
+        self.deframer.finish(&mut last);
+        self.take(last);
         let mut done = Vec::new();
         self.assembler.finish(&announcements(), &mut done);
         self.on_messages(done);

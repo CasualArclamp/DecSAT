@@ -218,7 +218,12 @@ fn fit(sym: &[f32]) -> Sync {
     let unpack = |s: usize| ((s / 2) as i32 - MAX_SHIFT, (s % 2) as u8);
     let row_cost = |r: usize, d: i32, p: u8| -> u32 {
         let at = r as i64 * ROW_SYMBOLS as i64 + d as i64;
-        if at < 0 || at + 1 >= sym.len() as i64 {
+        // Off the symbols given, or not received (0): the same cost
+        // whatever the state, so it does not steer the fit.
+        if at < 0
+            || at + 1 >= sym.len() as i64
+            || sym[at as usize] == 0.0 && sym[at as usize + 1] == 0.0
+        {
             return 2;
         }
         let (a, b) = (bit(sym[at as usize]), bit(sym[at as usize + 1]));
@@ -296,6 +301,9 @@ pub struct Frame {
     pub coded_errors: u32,
     /// The same, per transmitted row (of 160 data symbols).
     pub row_errors: [u16; ROWS],
+    /// Coded symbols (of 10240) received: fewer in a frame the stream
+    /// starts or ends inside, its other symbols decoded as erasures.
+    pub known_symbols: u32,
     /// Where the frame began, in symbols from the start of the stream.
     pub start: u64,
 }
@@ -315,9 +323,16 @@ impl Frame {
         f64::from(number) * FRAME_SYMBOLS as f64 / SYMBOL_RATE
     }
 
-    /// The channel's symbol error rate, from [`Frame::coded_errors`].
+    /// The channel's symbol error rate, from [`Frame::coded_errors`], of
+    /// the symbols received.
     pub fn channel_ber(&self) -> f64 {
-        f64::from(self.coded_errors) / CODED_SYMBOLS as f64
+        f64::from(self.coded_errors) / f64::from(self.known_symbols.max(1))
+    }
+
+    /// Whether the stream started or ended inside this frame (part of it
+    /// decoded as erasures).
+    pub fn partial(&self) -> bool {
+        (self.known_symbols as usize) < CODED_SYMBOLS
     }
 }
 
@@ -388,12 +403,13 @@ fn reencode(bits: &[u8]) -> Vec<Option<u8>> {
     out
 }
 
-/// Per coded symbol: whether its sign disagrees with `expected`.
+/// Per coded symbol: whether its sign disagrees with `expected`. A symbol
+/// not received (0) disagrees with nothing.
 fn disagreements(coded: &[f32], expected: &[Option<u8>]) -> Vec<bool> {
     coded
         .iter()
         .zip(expected)
-        .map(|(&c, e)| e.is_some_and(|e| e != bit(c)))
+        .map(|(&c, e)| c != 0.0 && e.is_some_and(|e| e != bit(c)))
         .collect()
 }
 
@@ -484,10 +500,13 @@ struct Pass {
     expected: Vec<Option<u8>>,
     wrong: Vec<bool>,
     errors: usize,
+    /// Coded symbols received (not 0).
+    known: usize,
 }
 
 fn pass(fixed: Vec<f32>) -> Pass {
     let coded = deinterleave(&fixed);
+    let known = coded.iter().filter(|&&c| c != 0.0).count();
     let bits = viterbi(&coded);
     let expected = reencode(&bits);
     let wrong = disagreements(&coded, &expected);
@@ -498,6 +517,7 @@ fn pass(fixed: Vec<f32>) -> Pass {
         expected,
         wrong,
         errors,
+        known,
     }
 }
 
@@ -533,6 +553,7 @@ pub fn decode(sym: &[f32], sync: Sync, start: u64) -> Frame {
     let partial_rows = kept_runs;
     let bits = best.bits;
     let coded_errors = best.errors as u32;
+    let known_symbols = best.known as u32;
     let mut row_errors = [0u16; ROWS];
     for (k, &w) in best.wrong.iter().enumerate() {
         if w {
@@ -558,6 +579,7 @@ pub fn decode(sym: &[f32], sync: Sync, start: u64) -> Frame {
         partial_rows,
         coded_errors,
         row_errors,
+        known_symbols,
         start,
     }
 }
@@ -718,6 +740,13 @@ pub struct Deframer {
     /// Stream position of `buf[0]`.
     base: u64,
     locked: bool,
+    /// Whether a frame has been found yet. Until then, `head` keeps the
+    /// symbols searched past (up to a frame's worth): the end of the frame
+    /// the stream started inside.
+    found_any: bool,
+    head: Vec<f32>,
+    /// The last frame's number, for an edge frame to follow on from.
+    last_number: Option<u16>,
     misses: u32,
     /// Frames missed while following, in all.
     pub missed: u64,
@@ -734,6 +763,43 @@ pub struct Miss {
     pub unequal_rows: usize,
     pub sync: Sync,
     pub channel_ber: Option<f64>,
+}
+
+/// The least of a frame (in symbols, about 60 %) that must have come for
+/// the frame a stream starts or ends inside to be decoded, the rest as
+/// erasures. SatDump decodes such frames: a 10-minute cut of a live
+/// capture had one at each end, every packet's checksum good.
+pub const MIN_EDGE_SYMBOLS: usize = FRAME_SYMBOLS * 3 / 5;
+
+/// The frame number after `n`.
+fn next_number(n: u16) -> u16 {
+    ((u32::from(n) + 1) % FRAMES_PER_DAY) as u16
+}
+
+/// A frame decoded from part of its symbols is kept only if the received
+/// symbols agree with it as a followed frame's must, and it says its
+/// number (checked against its neighbour by the caller): with many
+/// erasures, a wrong decoding can fit the rest.
+fn edge_frame_good(f: &Frame) -> bool {
+    f.known_symbols as usize >= CODED_SYMBOLS * 3 / 5
+        && f.channel_ber() < MAX_TRACK_BER
+        && f.number().is_some()
+}
+
+/// The frame before the first one found, from `before` (the symbols up to
+/// `first_start`, the stream's start inside it), if it decodes as the
+/// frame before `first` (that frame's number).
+fn head_frame(before: &[f32], first_start: u64, first: Option<u16>) -> Option<Frame> {
+    let first = first?;
+    let n = before.len().min(FRAME_SYMBOLS);
+    if n < MIN_EDGE_SYMBOLS {
+        return None;
+    }
+    let mut sym = vec![0.0f32; FRAME_SYMBOLS - n];
+    sym.extend_from_slice(&before[before.len() - n..]);
+    let start = first_start.saturating_sub(FRAME_SYMBOLS as u64);
+    let f = decode(&sym, fit(&sym), start);
+    (edge_frame_good(&f) && next_number(f.number()?) == first).then_some(f)
 }
 
 /// Symbols either side of the expected start tried while locked.
@@ -753,6 +819,9 @@ impl Deframer {
             buf: Vec::new(),
             base: 0,
             locked: false,
+            found_any: false,
+            head: Vec::new(),
+            last_number: None,
             misses: 0,
             missed: 0,
             last_miss: None,
@@ -780,6 +849,7 @@ impl Deframer {
                 match found {
                     Some((k, f)) if f.channel_ber() < MAX_TRACK_BER => {
                         self.misses = 0;
+                        self.last_number = f.number();
                         out.push(f);
                         self.advance(k + FRAME_SYMBOLS - TRACK_SLACK);
                     }
@@ -812,18 +882,54 @@ impl Deframer {
                             .filter_map(|j| sync_at(&self.buf[j..]).map(|s| (j, s)))
                             .min_by_key(|(_, s)| s.uw_errors)
                             .unwrap_or((k, s));
-                        out.push(decode(&self.buf[k..], s, self.base + k as u64));
+                        let f = decode(&self.buf[k..], s, self.base + k as u64);
+                        if !self.found_any {
+                            self.found_any = true;
+                            let mut before = std::mem::take(&mut self.head);
+                            before.extend_from_slice(&self.buf[..k]);
+                            if let Some(h) = head_frame(&before, self.base + k as u64, f.number()) {
+                                out.push(h);
+                            }
+                        }
+                        self.last_number = f.number();
+                        out.push(f);
                         self.locked = true;
                         self.misses = 0;
                         self.advance(k + FRAME_SYMBOLS - TRACK_SLACK);
                     }
                     None => {
+                        if !self.found_any {
+                            self.head.extend_from_slice(&self.buf[..=last]);
+                            let over = self.head.len().saturating_sub(FRAME_SYMBOLS);
+                            self.head.drain(..over);
+                        }
                         self.advance(last + 1);
                         return;
                     }
                 }
             }
         }
+    }
+
+    /// The stream has ended: the frame it ended inside, if enough of it
+    /// came (see [`MIN_EDGE_SYMBOLS`]) and it follows the last frame found.
+    pub fn finish(&mut self, out: &mut Vec<Frame>) {
+        let Some(last) = self.last_number else { return };
+        if !self.locked || self.buf.len() < MIN_EDGE_SYMBOLS + TRACK_SLACK {
+            return;
+        }
+        let k = (0..=(2 * TRACK_SLACK).min(self.buf.len()))
+            .map(|k| (k, fit(&self.buf[k..])))
+            .min_by_key(|(k, s)| (s.uw_errors, k.abs_diff(TRACK_SLACK)))
+            .map(|(k, _)| k)
+            .expect("a position");
+        let f = decode(&self.buf[k..], fit(&self.buf[k..]), self.base + k as u64);
+        if edge_frame_good(&f) && f.number() == Some(next_number(last)) {
+            self.last_number = f.number();
+            out.push(f);
+        }
+        let n = self.buf.len();
+        self.advance(n);
     }
 
     /// Forget the first `n` symbols of the buffer.
@@ -853,6 +959,13 @@ mod tests {
                 .sum();
             (s - 6.0) as f32
         }
+    }
+
+    /// Start `p` with a Bulletin Board for frame `n`, its checksum good.
+    fn with_bulletin_board(p: &mut [u8; FRAME_BYTES], n: u16) {
+        p[..4].copy_from_slice(&[0x7D, 0x00, (n >> 8) as u8, n as u8]);
+        let c = crate::packet::checksum(&p[..14]);
+        p[12..14].copy_from_slice(&c.to_be_bytes());
     }
 
     fn payload(seed: u64) -> [u8; FRAME_BYTES] {
@@ -1028,6 +1141,69 @@ mod tests {
         let found: Vec<_> = frames.iter().map(|f| f.bytes).collect();
         assert_eq!(found, payloads, "every frame, the slip followed");
         assert_eq!(frames[2].start, 2 * FRAME_SYMBOLS as u64 - 1);
+    }
+
+    /// A stream that starts and ends inside frames: SatDump's captures
+    /// lose nothing at either end, nor do ours. 75 % of the first frame
+    /// (its start missing) and 70 % of the last, with noise.
+    #[test]
+    fn edge_frames_decoded_from_part() {
+        let mut r = Rng(5);
+        // Frames 9998, 9999, 0 and 1, each led by a Bulletin Board's
+        // header and frame number.
+        let payloads: Vec<_> = (0..4u32)
+            .map(|i| {
+                let mut p = payload(600 + u64::from(i));
+                with_bulletin_board(&mut p, ((9998 + i) % FRAMES_PER_DAY) as u16);
+                p
+            })
+            .collect();
+        let mut stream: Vec<f32> = Vec::new();
+        for p in &payloads {
+            stream.extend(encode(p).iter().map(|&x| x + 0.4 * r.gauss()));
+        }
+        let cut_front = FRAME_SYMBOLS / 4;
+        let cut_back = FRAME_SYMBOLS * 3 / 10;
+        let stream = &stream[cut_front..stream.len() - cut_back];
+        let mut d = Deframer::new();
+        let mut frames = Vec::new();
+        for piece in stream.chunks(1000) {
+            d.push(piece, &mut frames);
+        }
+        d.finish(&mut frames);
+        let numbers: Vec<_> = frames.iter().map(|f| f.number()).collect();
+        assert_eq!(numbers, [Some(9998), Some(9999), Some(0), Some(1)]);
+        for (f, p) in frames.iter().zip(&payloads) {
+            assert_eq!(&f.bytes, p);
+        }
+        assert!(frames[0].partial() && frames[3].partial());
+        assert!(!frames[1].partial() && !frames[2].partial());
+        // Frame 0 began before the stream: at 0, as near as it can say.
+        assert_eq!(frames[1].start, (FRAME_SYMBOLS - cut_front) as u64);
+    }
+
+    /// Too little of an edge frame, or noise: nothing.
+    #[test]
+    fn edge_frames_refused_when_short_or_noise() {
+        let mut r = Rng(9);
+        let payloads: Vec<_> = (0..2u16)
+            .map(|i| {
+                let mut p = payload(700 + u64::from(i));
+                with_bulletin_board(&mut p, 0x1000 + i);
+                p
+            })
+            .collect();
+        // Half the first frame: too little.
+        let mut stream: Vec<f32> = encode(&payloads[0])[FRAME_SYMBOLS / 2..].to_vec();
+        stream.extend(encode(&payloads[1]));
+        // Then most of a frame of noise.
+        stream.extend((0..FRAME_SYMBOLS * 9 / 10).map(|_| r.gauss()));
+        let mut d = Deframer::new();
+        let mut frames = Vec::new();
+        d.push(&stream, &mut frames);
+        d.finish(&mut frames);
+        let found: Vec<_> = frames.iter().map(|f| f.bytes).collect();
+        assert_eq!(found, [payloads[1]]);
     }
 
     #[test]

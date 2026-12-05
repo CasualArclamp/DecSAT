@@ -886,6 +886,21 @@ each. Nothing else is named. What was found:
   1.5 kHz of one is not decoded twice. The report gives frames for now;
   packets, messages and the LES's name come with steps 4 and 5.
 
+**Frames at a stream's ends, 2026-12-05.** On a 10-minute cut of a live
+capture, SatDump decoded the frame the cut started inside (on 6 carriers
+of 15) and the one it ended inside (82 % of it there, every packet's
+checksum good), which DecSAT had not. The deframer now keeps up to a
+frame of symbols from before its first frame and decodes that frame, and
+at the end (`Deframer::finish`, from the session's `Drop`) the frame the
+stream ended inside, the missing symbols as erasures (0). A 0 symbol
+counts in neither the unique word's fit nor the channel errors, and the
+error rate is of the symbols received. Such a frame is kept only if at
+least 60 % of it came, it decodes under `MAX_TRACK_BER`, and its frame
+number is one before the first frame's (or one after the last's): with
+many erasures, a wrong decoding can fit what came. On the cut: the first
+frame on all 15 carriers, the last on the 4 whose frames end there, every
+packet good; SatDump had bad packets in 3 of those 4.
+
 **The scan's carrier list, 2026-12-05** (a 1.8 MS/s recording of 14 LES
 TDMs; the 2.4 MS/s capture again):
 
