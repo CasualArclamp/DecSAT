@@ -1414,6 +1414,11 @@ pub fn identify(x: &[Iq], rate: f64) -> Identification {
 /// bins scatter only ~0.15 dB, so a low percentile is the true floor whenever
 /// the VFO has any noise at its edges.
 pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identification {
+    identify_with(x, rate, bandwidth, true)
+}
+
+/// [`identify_in`], with the beacon test or without.
+fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> Identification {
     // 1. Where is the energy?
     let mut spec = Spectrum::new(FFT_SIZE);
     let mut db = spec.compute(x);
@@ -1439,8 +1444,28 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
     }
     // A satellite beacon: a residual carrier with telemetry phase-modulated
     // on it (a subcarrier's sidebands either side, or bi-phase data).
-    let beacon = crate::beacon::look(x, rate, bandwidth.unwrap_or(rate));
+    let beacon = beacons
+        .then(|| crate::beacon::look(x, rate, bandwidth.unwrap_or(rate)))
+        .flatten();
+    let mut stdc_rate = None;
     if let Some(b) = beacon.filter(|b| b.telemetry.is_some()) {
+        // "Telemetry" at Inmarsat-C's 1200 bit/s, under a line in the VFO:
+        // live (an RTL-SDR at 2.4 MS/s), two LES TDMs read so. Their unique
+        // word decides.
+        if b.telemetry
+            .as_ref()
+            .is_some_and(|t| (t.1 / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE)
+        {
+            let other = identify_with(x, rate, bandwidth, false);
+            if matches!(&other.verdict, Verdict::NotDvbS2 { hint } if names_stdc(hint)) {
+                return other;
+            }
+            // Too short a look for the unique word: the beacon verdict
+            // carries the 1200 Bd measured, so the VFO looks again longer.
+            stdc_rate = other
+                .symbol_rate
+                .filter(|rs| (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < STDC_RATE_TOLERANCE);
+        }
         let mut id = Identification::bare(
             Verdict::NotDvbS2 {
                 hint: format!(
@@ -1456,6 +1481,7 @@ pub fn identify_in(x: &[Iq], rate: f64, bandwidth: Option<f64>) -> Identificatio
         );
         id.carrier_locked = true;
         id.beacon = Some(b);
+        id.symbol_rate = stdc_rate;
         return id;
     }
     // A Hann-windowed tone that falls between bins spreads over ~5 bins, so

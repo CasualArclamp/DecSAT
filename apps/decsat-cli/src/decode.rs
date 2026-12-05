@@ -2719,8 +2719,21 @@ fn print_stdc(v: &decsat_engine::stdc::StdcView) {
             kinds.join(", ")
         );
     }
+    if v.messages > 0 || !v.open.is_empty() {
+        println!(
+            "  messages: {} ({} whole, {} EGC, {} EGC repeats dropped), {} still open",
+            v.messages,
+            v.messages_whole,
+            v.egc_messages,
+            v.egc_repeats,
+            v.open.len()
+        );
+    }
+    for m in &v.open {
+        println!("  open at the end: {}", m.line);
+    }
     if let Some(p) = &v.records {
-        println!("  packets recorded to {}", p.display());
+        println!("  packets and messages recorded to {}", p.display());
     }
     for l in &v.lines {
         println!("  [{:7.2} s] {}", l.seconds, l.text);

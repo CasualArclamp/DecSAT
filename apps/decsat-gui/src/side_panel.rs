@@ -6989,13 +6989,50 @@ fn stdc_card(ui: &mut Ui, st: &VfoStatus, vfo_rf: Option<f64>) {
         .size(12.0)
         .color(if kinds.is_empty() { grey } else { strong }),
     );
-    // The newest packets, newest first (the frames' own lines left out).
+    // ---- messages: the newest, newest first, the text on hover
+    if c.messages > 0 || !c.open.is_empty() {
+        ui.add_space(2.0);
+        ui.separator();
+        row(
+            ui,
+            "messages",
+            format!(
+                "{} · {} whole · {} EGC{}",
+                c.messages,
+                c.messages_whole,
+                c.egc_messages,
+                if c.open.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {} open", c.open.len())
+                }
+            ),
+        );
+        for m in c.open.iter().chain(c.recent.iter().rev()).take(5) {
+            let r = ui.label(RichText::new(&m.line).size(11.0).color(if m.whole {
+                strong
+            } else {
+                grey
+            }));
+            if let Some(t) = &m.text {
+                r.on_hover_text(RichText::new(t).monospace());
+            }
+        }
+        ui.separator();
+    }
+    // The newest packets, newest first (the frames' own lines and the
+    // messages' left out).
     for l in c
         .lines
         .iter()
         .rev()
-        .filter(|l| !l.text.starts_with("frame ") && !l.text.starts_with("carrier at"))
-        .take(8)
+        .filter(|l| {
+            !l.text.starts_with("frame ")
+                && !l.text.starts_with("carrier at")
+                && !l.text.starts_with("Message ·")
+                && !l.text.starts_with("EGC message")
+        })
+        .take(6)
     {
         ui.label(
             RichText::new(format!("{:7.1} s  {}", l.seconds, l.text))

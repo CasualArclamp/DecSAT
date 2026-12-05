@@ -613,6 +613,42 @@ byte later, a short one earlier). What the bytes showed:
   bytes in hex along with any decoded text. The text is never the only
   copy.
 
+**Built 2026-12-05** (`crates/decsat-stdc/src/message.rs`; SatDump's
+`msg_parser.cpp` and `egc_parser.cpp` read for comparison). Checked on
+the live capture, all eleven carriers decoded at once by `scan --decode`:
+
+- **The Announcement says when a message is whole.** Its packet count and
+  its "last count", the bytes in the last packet (64, 100 and 20 for the
+  messages seen, each exactly its last packet's length), close a message
+  the moment its packets are in. The packets came 5 or 6 frames after the
+  Announcement; one is matched to a message whose first packet comes at
+  most 30 frames later, on the same station and channel. Announcements go
+  into one table for every VFO (`decsat-engine::stdc`), so the NCS's VFO
+  completes the TDM's messages. Without one (an AOR-W TDM's message,
+  announced on an NCS not received), a message closes after 6 frames
+  without a packet, and says it does not know how many to expect.
+  SatDump keys messages by channel alone (not the station), closes each
+  only after 30 s, keeps duplicates twice, and never gives back the ones
+  open at the end.
+- **Gaps** are listed by packet number; a packet sent twice is kept once
+  and counted; a bad packet is left out. A first packet unlike the one in
+  hand starts a new message on the channel.
+- **EGC:** parts ordered by packet, part 1 before part 2; whole when the
+  packet with the continuation flag clear and every part before it are
+  in, else closed after 6 frames without a packet. A whole message sent
+  again is dropped (counted); one that came broken is put together again
+  from its repeat.
+- **End of stream:** messages still open are shown as open (the CLI's
+  summary, the card) and closed and recorded when the VFO goes.
+- **Text:** IA5 with bit 7 dropped (odd parity there, as on air), when 90 %
+  of the bytes read so; the classifier (step 6) does the rest.
+- On the capture: 14 messages, 13 whole: 11 Message Performance
+  Verification tests, the "THIS IS A TEST MSG" text (reference 200009),
+  LES 104's 20-byte `45 30 10 00` message (presentation 7, no text), an
+  AOR-W message from Burum with no Announcement, and two EGC messages,
+  the METAREA III gale warning (441 bytes) and USCG San Juan's distress
+  relay (640 bytes).
+
 ### Content: what each message is
 
 This is where the requirements are met. Each message goes through these
@@ -874,7 +910,17 @@ each. Nothing else is named. What was found:
    Signalling Channels only when they change. The card names the station
    from its Bulletin Board (the 625 kS/s recording's weak TDM at
    +186 kHz is LES 3, KDDI, of AOR-W).
-5. Messages and EGC.
+5. Messages and EGC. **Done 2026-12-05** (see *Messages*). On the way,
+   detection on a live RTL-SDR capture at 2.4 MS/s failed: `scan`
+   takes a provisional answer after 8 s of its own time, which at that
+   rate came before Identify's long listen (two DVB-S2 frames, ~61 s at
+   1200 Bd), so every TDM was judged on its 1.6 s first look, too short
+   for the unique word. A 1200 Bd carrier not named at first is now
+   looked at again after 6 s (`STDC_LISTEN_S`): the NCS and eight of the
+   ten TDMs are named. Two read as beacons (a carrier line in the VFO,
+   the TDM taken for 1200 bit/s telemetry); the unique word now outranks
+   that, which named LES 145. LES 112 still reads as a beacon there (its
+   first look's rate came out 4800 Bd): to look at.
 6. The content classifier, with its test set.
 7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),
    features table, STATUS.

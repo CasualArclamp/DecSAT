@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 
 use decsat_core::{Iq, Modulation};
 use decsat_stdc::frame::{FRAME_SYMBOLS, Frame};
+use decsat_stdc::message::{Announced, Announcements, Assembler, Message};
 use decsat_stdc::packet::{self, Fields, Packet, Packets};
 use decsat_stdc::{Deframer, SYMBOL_RATE};
 use num_complex::Complex32;
@@ -46,6 +47,17 @@ pub const CARRIER_BN_T: f64 = 0.005;
 pub const ROLL_OFF: f64 = 0.35;
 /// Frames without a frame before the carrier is estimated again.
 pub const REACQUIRE_FRAMES: f64 = 4.0;
+/// The Announcements heard on every VFO: the NCS announces a message, an
+/// LES's TDM (another VFO) carries it.
+static ANNOUNCEMENTS: std::sync::LazyLock<std::sync::Mutex<Announcements>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Announcements::new()));
+
+fn announcements() -> std::sync::MutexGuard<'static, Announcements> {
+    ANNOUNCEMENTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Messages kept for the view.
+const MESSAGES: usize = 50;
 /// Lines of the log kept.
 const LINES: usize = 300;
 /// Symbols kept for the constellation.
@@ -114,6 +126,40 @@ pub struct StdcView {
     /// a header that could not be read.
     pub multiframe_lost: u64,
     pub bad_ends: u64,
+    /// Messages closed (Message Data and EGC), the whole ones among them,
+    /// and EGC repeats dropped.
+    pub messages: u64,
+    pub messages_whole: u64,
+    pub egc_messages: u64,
+    pub egc_repeats: u64,
+    /// The newest messages, oldest first, and those still open.
+    pub recent: Vec<StdcMessage>,
+    pub open: Vec<StdcMessage>,
+}
+
+/// A message, for the view.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StdcMessage {
+    /// Seconds of signal since the VFO started, when it closed.
+    pub seconds: f64,
+    /// One line in words.
+    pub line: String,
+    /// The text, when it reads as IA5.
+    pub text: Option<String>,
+    pub whole: bool,
+    pub egc: bool,
+}
+
+impl StdcMessage {
+    fn new(m: &Message, seconds: f64) -> Self {
+        StdcMessage {
+            seconds,
+            line: m.describe(),
+            text: m.text(),
+            whole: m.complete(),
+            egc: matches!(m.origin, decsat_stdc::message::Origin::Egc { .. }),
+        }
+    }
 }
 
 pub struct StdcSession {
@@ -152,6 +198,9 @@ pub struct StdcSession {
     /// log only changes.
     last_bb: Option<Vec<u8>>,
     last_sc: Vec<Vec<u8>>,
+    /// Messages being put together, and the newest closed.
+    assembler: Assembler,
+    recent: VecDeque<StdcMessage>,
 }
 
 impl StdcSession {
@@ -185,6 +234,8 @@ impl StdcSession {
             kinds: BTreeMap::new(),
             last_bb: None,
             last_sc: Vec::new(),
+            assembler: Assembler::new(),
+            recent: VecDeque::new(),
         }
     }
 
@@ -298,6 +349,8 @@ impl StdcSession {
             }
         }
         self.pending.extend(frames);
+        // Messages time out even when no frame comes.
+        self.tick();
 
         // No frame for a while: estimate the carrier again.
         self.since_acquire += iq.len() as u64;
@@ -466,8 +519,19 @@ impl StdcSession {
                 let r = packet_record(p, &fields, number);
                 let _ = writeln!(w, "{r}");
             }
+            if let Some(a) = Announced::from_fields(&fields, number)
+                && p.check != packet::Check::Bad
+            {
+                announcements().add(a);
+            }
+            let mut done = Vec::new();
+            let now = self.frames_now();
+            self.assembler
+                .packet(p, number, now, &announcements(), &mut done);
+            self.on_messages(done);
         }
         self.last_sc = sc;
+        self.tick();
         let v = &mut self.view;
         v.packets_good = self.packets.good;
         v.packets_unsent = self.packets.unsent;
@@ -481,6 +545,42 @@ impl StdcSession {
             .collect();
         kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
         v.kinds = kinds;
+    }
+
+    /// Time since the VFO started, in frames (8.64 s).
+    fn frames_now(&self) -> f64 {
+        self.seconds() * SYMBOL_RATE / FRAME_SYMBOLS as f64
+    }
+
+    /// Close the messages that have waited too long.
+    fn tick(&mut self) {
+        let mut done = Vec::new();
+        let now = self.frames_now();
+        self.assembler.tick(now, &announcements(), &mut done);
+        self.on_messages(done);
+    }
+
+    /// Messages closed: logged, recorded, kept for the view.
+    fn on_messages(&mut self, done: Vec<Message>) {
+        for m in done {
+            let v = &mut self.view;
+            v.messages += 1;
+            v.messages_whole += u64::from(m.complete());
+            if matches!(m.origin, decsat_stdc::message::Origin::Egc { .. }) {
+                v.egc_messages += 1;
+            }
+            let line = m.describe();
+            self.log(line);
+            if let Some((w, _)) = &mut self.records {
+                let _ = writeln!(w, "{}", message_record(&m));
+            }
+            if self.recent.len() == MESSAGES {
+                self.recent.pop_front();
+            }
+            let seconds = self.seconds();
+            self.recent.push_back(StdcMessage::new(&m, seconds));
+        }
+        self.view.egc_repeats = self.assembler.egc_repeats;
     }
 
     /// The frames decoded since the last call, oldest first.
@@ -507,6 +607,14 @@ impl StdcSession {
         v.lines = self.lines.iter().cloned().collect();
         v.recording = self.file.as_ref().map(|(_, p, n)| (p.clone(), *n));
         v.records = self.records.as_ref().map(|(_, p)| p.clone());
+        v.recent = self.recent.iter().cloned().collect();
+        let seconds = self.seconds();
+        v.open = self
+            .assembler
+            .open_messages(&announcements())
+            .iter()
+            .map(|m| StdcMessage::new(m, seconds))
+            .collect();
         v.scatter = self.scatter.iter().copied().collect();
         v.message = if v.too_narrow {
             format!(
@@ -558,11 +666,40 @@ pub fn packet_record(p: &Packet, fields: &Fields, frame: Option<u16>) -> serde_j
         "name": p.name(),
         "form": p.form,
         "check": p.check,
+        "record": "packet",
         "reassembled": p.reassembled,
         "bytes": packet::hex(&p.bytes),
         "fields": fields,
         "text": p.describe(),
     })
+}
+
+/// A message as a JSON record: `"record": "message"`, where it came from
+/// (station and channel with its Announcement, or the EGC header), its
+/// frames, the bytes in hex, packets, gaps, how it closed, the text when
+/// it reads as IA5, and the line in words.
+pub fn message_record(m: &Message) -> serde_json::Value {
+    let mut v = serde_json::to_value(m).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("record".into(), "message".into());
+        o.insert("complete".into(), m.complete().into());
+        o.insert("text".into(), m.text().into());
+        o.insert("line".into(), m.describe().into());
+    }
+    v
+}
+
+impl Drop for StdcSession {
+    /// Nothing is lost at the end: messages still open are closed and
+    /// recorded.
+    fn drop(&mut self) {
+        if self.records.is_none() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.assembler.finish(&announcements(), &mut done);
+        self.on_messages(done);
+    }
 }
 
 #[cfg(test)]
@@ -710,6 +847,101 @@ mod tests {
         assert_eq!(bb["fields"]["frame_number"], bb["frame"]);
         assert!(bb["bytes"].as_str().unwrap().starts_with("7D 00 1A"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame of `packets` (each sealed with its checksum) after a
+    /// Bulletin Board numbered `number` from station byte `station`
+    /// (channel type `kind`: 1 NCS, 2 LES TDM).
+    fn frame_of(number: u16, station: u8, kind: u8, packets: &[Vec<u8>]) -> [u8; FRAME_BYTES] {
+        let seal = |mut p: Vec<u8>| {
+            let c = decsat_stdc::packet::checksum(&p).to_be_bytes();
+            let n = p.len();
+            p[n - 2..].copy_from_slice(&c);
+            p
+        };
+        let mut b = payload(0);
+        b[..FRAME_BYTES - 1].fill(0);
+        let mut bb = vec![
+            0x7D,
+            0x00,
+            0,
+            0,
+            0x04,
+            0xE0,
+            kind << 5,
+            station,
+            0xF0,
+            0xFF,
+            0x79,
+            0x08,
+            0,
+            0,
+        ];
+        bb[2..4].copy_from_slice(&number.to_be_bytes());
+        let mut at = 0;
+        for p in std::iter::once(bb).chain(packets.iter().cloned()) {
+            let p = seal(p);
+            b[at..at + p.len()].copy_from_slice(&p);
+            at += p.len();
+        }
+        b
+    }
+
+    #[test]
+    fn a_message_announced_on_the_ncs_is_whole_on_the_tdm() {
+        let rate = 9600.0;
+        // The NCS (144) announces a 2-packet message, last packet 6 bytes,
+        // for LES 121's channel 211 (a channel no other test uses: the
+        // table is shared).
+        let ann = vec![
+            0x81, 0x11, 0x0F, 0x42, 0x49, 0x55, 0x2E, 0x5E, 0x00, 211, 0x01, 0x02, 0x03, 0x00,
+            0x00, 2, 6, 0, 0,
+        ];
+        let ncs: Vec<_> = (0..5)
+            .map(|k| frame_of(1000 + k, 0x6C, 1, std::slice::from_ref(&ann)))
+            .collect();
+        // LES 121's TDM carries it in its frames 1002 and 1003, odd parity
+        // in bit 7 as on air.
+        let data = |seq: u8, text: &str| {
+            let mut p = vec![0xAA, 0, 0x55, 211, seq];
+            p.extend(
+                text.bytes()
+                    .map(|c| if c.count_ones() % 2 == 0 { c | 0x80 } else { c }),
+            );
+            p.extend([0, 0]);
+            p[1] = (p.len() - 2) as u8;
+            p
+        };
+        let tdm: Vec<_> = (0..5)
+            .map(|k| match k {
+                2 => frame_of(1000 + k, 0x55, 2, &[data(1, "HELLO ")]),
+                3 => frame_of(1000 + k, 0x55, 2, &[data(2, "WORLD!")]),
+                _ => frame_of(1000 + k, 0x55, 2, &[]),
+            })
+            .collect();
+        let (a, b) = (
+            signal(&ncs, rate, 200.0, 12.0),
+            signal(&tdm, rate, -300.0, 12.0),
+        );
+        let mut n = StdcSession::new(rate);
+        let mut t = StdcSession::new(rate);
+        // Side by side, as two VFOs.
+        for (x, y) in a.chunks(1000).zip(b.chunks(1000)) {
+            n.push(x);
+            t.push(y);
+        }
+        let v = t.view();
+        assert!(v.frames >= 3, "{} frames", v.frames);
+        assert_eq!(v.messages, 1, "{:?}", v.lines);
+        let m = &v.recent[0];
+        assert!(m.whole, "{}", m.line);
+        assert_eq!(m.text.as_deref(), Some("HELLO WORLD!"));
+        assert!(
+            m.line
+                .starts_with("Message · LES 121 channel 211 · to MES 1000009 · reference 66051"),
+            "{}",
+            m.line
+        );
     }
 
     #[test]

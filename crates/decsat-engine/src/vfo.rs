@@ -1141,6 +1141,20 @@ fn enough_frames(out_rate: f64, rs: f64) -> usize {
     (symbols * out_rate / rs) as usize
 }
 
+/// A carrier at Inmarsat-C's 1200 Bd not named by the first look is
+/// looked at again after this much signal, s, before the long listen for
+/// frame headers: the unique-word test needs 24 rows (3.24 s), and the
+/// long listen (two of DVB-S2's longest frames, about 61 s at 1200 Bd)
+/// came too late for a scan of a 2.4 MS/s capture, which takes a
+/// provisional answer after 8 s of its own time.
+const STDC_LISTEN_S: f64 = 6.0;
+
+/// Whether `rs` is Inmarsat-C's symbol rate, as Identify's unique-word
+/// test takes it.
+fn stdc_rate(rs: f64) -> bool {
+    (rs / decsat_stdc::SYMBOL_RATE - 1.0).abs() < 0.02
+}
+
 /// Pause between Identify checks once it has a confident answer.
 const IDENTIFY_REST: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -2072,7 +2086,15 @@ impl Worker {
                         Verdict::NotDvbS2 { hint } => crate::names_stdc(hint),
                         _ => false,
                     };
-                    let needed = id.symbol_rate.map(|rs| enough_frames(out_rate, rs));
+                    // At 1200 Bd, the unique-word test's listen first.
+                    let stdc_n = (STDC_LISTEN_S * out_rate) as usize;
+                    let needed = id.symbol_rate.map(|rs| {
+                        if stdc_rate(rs) && buf.len() < stdc_n {
+                            stdc_n
+                        } else {
+                            enough_frames(out_rate, rs)
+                        }
+                    });
                     match needed {
                         // Not DVB-S2, but the listen was too short to see two
                         // frames at this symbol rate: say so, and listen longer

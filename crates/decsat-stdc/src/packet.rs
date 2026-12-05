@@ -878,11 +878,12 @@ fn ser_hex<S: serde::Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
 /// Characters of text shown in a packet's line in words.
 pub const PREVIEW_CHARS: usize = 60;
 
-/// The start of a packet's text, when it reads as IA5 (bit 7 dropped: the
-/// EGC text seen live has odd parity there): at least 90 % printable
-/// characters, CR, LF or tab. Line ends become spaces. None for bytes that
-/// do not read as text (ITA2, binary), which are for the message layer.
-pub fn preview(data: &[u8]) -> Option<String> {
+/// Bytes as text, when they read as IA5: bit 7 dropped (the EGC and
+/// Message Data text seen live has odd parity there), and at least 90 %
+/// of the bytes printable, CR, LF or tab. CR LF and a lone CR become a
+/// line end; other control characters are dropped. None for bytes that do
+/// not read as text (ITA2, binary), which the content classifier is for.
+pub fn ia5_text(data: &[u8]) -> Option<String> {
     if data.is_empty() {
         return None;
     }
@@ -896,20 +897,39 @@ pub fn preview(data: &[u8]) -> Option<String> {
     if ok * 10 < data.len() * 9 {
         return None;
     }
-    let mut t = String::new();
+    let mut t = String::with_capacity(data.len());
+    let mut cr = false;
     for &x in data {
-        let c = char::from(x & 0x7F);
-        let c = if c.is_ascii_control() { ' ' } else { c };
-        if c == ' ' && t.ends_with(' ') {
-            continue;
+        let c = x & 0x7F;
+        match c {
+            13 => t.push('\n'),
+            10 if cr => {}
+            10 => t.push('\n'),
+            9 | 0x20..=0x7E => t.push(char::from(c)),
+            _ => {}
         }
-        t.push(c);
+        cr = c == 13;
+    }
+    Some(t)
+}
+
+/// The start of a packet's text ([`ia5_text`]) on one line: white space
+/// run together, at most [`PREVIEW_CHARS`] characters.
+pub fn preview(data: &[u8]) -> Option<String> {
+    let text = ia5_text(data)?;
+    let mut t = String::new();
+    for word in text.split_whitespace() {
+        if !t.is_empty() {
+            t.push(' ');
+        }
+        t.push_str(word);
         if t.chars().count() >= PREVIEW_CHARS {
+            t = t.chars().take(PREVIEW_CHARS).collect();
             t.push('…');
             break;
         }
     }
-    Some(t.trim().to_string())
+    Some(t)
 }
 
 /// Bytes as IA5 (7 bits; bit 7 dropped), control characters as `.`.
