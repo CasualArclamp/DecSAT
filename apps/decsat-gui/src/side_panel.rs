@@ -4137,7 +4137,7 @@ fn uw_field(ui: &mut Ui, text: &mut String) {
     let empty = text.trim().is_empty();
     let mut edit = egui::TextEdit::singleline(text)
         .desired_width(150.0)
-        .hint_text("auto (standard, else blind)");
+        .hint_text("auto");
     if !empty && parsed.is_err() {
         edit = edit.text_color(Color32::from_rgb(230, 110, 110));
     }
