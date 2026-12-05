@@ -2,6 +2,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+# A patched crates.io crate, not DecSAT code (see the patch entry below).
+exclude = ["third_party/libairspy-rs"]
 
 [workspace.package]
 version = "1.19.0"
@@ -35,3 +37,7 @@ opt-level = 3
 [profile.release]
 debug = "line-tables-only"
 lto = "thin"
+
+# The HydraSDR RFOne USB ID (third_party/libairspy-rs/DECSAT_CHANGES.md).
+[patch.crates-io]
+libairspy-rs = { path = "third_party/libairspy-rs" }

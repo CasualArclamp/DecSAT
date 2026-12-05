@@ -1,8 +1,11 @@
 // Airspy support for DecSAT (OM5NA, 2026-10-19)
 //! Live Airspy Mini (and R2) front end, in pure Rust over USB. Also runs
-//! the HydraSDR RFOne: it shares the R2's USB ID (1D50:60A1), board id and
-//! vendor protocol, and is told apart only by its firmware version string
-//! (see [`model_name`]). Two details checked against its firmware (rfone_fw,
+//! the HydraSDR RFOne: it shares the R2's vendor protocol, and is told apart
+//! only by its firmware version string (see [`model_name`]). Up to firmware
+//! 1.0.0 it also has the R2's USB ID (1D50:60A1) and board id; firmware 1.0.2
+//! and later use its registered ID 38AF:0001 and board id 1 (rfone_fw
+//! commit fd4eba7), which the patched libairspy-rs in
+//! `third_party/libairspy-rs` opens too. Two details checked against its firmware (rfone_fw,
 //! `m0/usb_req.c`, `common/core.h`): the bias tee hangs off the same GPIO
 //! (port 1 pin 13), so `set_rf_bias(false)` switches it off there too; and
 //! `SET_FREQ` takes a u64 where the library sends libairspy's u32 — the
