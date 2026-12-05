@@ -576,6 +576,15 @@ fn occupied_window(excess: &[f64]) -> (usize, usize) {
 /// The equivalent noise bandwidth of `excess` in bins: its total over its
 /// plateau level — the median of the bins within 3 dB of the peak, or the
 /// core level of its occupied window `(lo, len)` where that is lower.
+///
+/// One carrier's is at most about its occupied width, so a reading over
+/// [`GAP_ENBW`](crate::estimate::GAP_ENBW) times that is a plateau level
+/// read too low and gives the occupied width, the most the carrier can
+/// have (as [`crate::estimate_band`] does). Seen on a 1200 Bd LES TDM in
+/// the finer look's noisy 110 Hz bins: a dip in its middle read as its top
+/// gave 16.4 kS/s for 4.2 kHz; the scan sized its Identify VFO from that,
+/// wider than the Inmarsat-C test takes and over its neighbours, and the
+/// TDM was "more than one carrier".
 fn enbw_bins(excess: &[f64], lo: usize, len: usize) -> f64 {
     let total: f64 = excess.iter().sum();
     let max_e = excess.iter().copied().fold(0.0, f64::max);
@@ -589,7 +598,15 @@ fn enbw_bins(excess: &[f64], lo: usize, len: usize) -> f64 {
     }
     plateau.sort_unstable_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
     let p0 = plateau[plateau.len() / 2].min(crate::estimate::core_level(excess, lo, len));
-    if p0 > 0.0 { total / p0 } else { 0.0 }
+    if p0 <= 0.0 {
+        return 0.0;
+    }
+    let enbw = total / p0;
+    if enbw > crate::estimate::GAP_ENBW * len as f64 {
+        len as f64
+    } else {
+        enbw
+    }
 }
 
 /// A second look at the narrow lines in a finer spectrum of the same span
@@ -675,6 +692,25 @@ pub fn resolve_narrow(carriers: &mut [Carrier], fine_db: &[f32], rate: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A carrier whose middle dips in a noisy spectrum: its core level
+    /// would put the bandwidth at ten times its width; it is held to the
+    /// width. A clean flat top is left as it reads.
+    #[test]
+    fn enbw_is_at_most_the_occupied_width() {
+        let mut dipped = vec![1.0; 40];
+        for e in &mut dipped[12..28] {
+            *e = 0.05;
+        }
+        assert_eq!(enbw_bins(&dipped, 0, 40), 40.0);
+        let flat = vec![1.0; 40];
+        assert!((enbw_bins(&flat, 0, 40) - 40.0).abs() < 1e-9);
+        let mut rolled = vec![1.0; 40];
+        for (k, e) in rolled.iter_mut().enumerate().take(6) {
+            *e = k as f64 / 6.0;
+        }
+        assert!(enbw_bins(&rolled, 0, 40) < 40.0);
+    }
 
     fn lump(center_hz: f64, bandwidth_hz: f64, snr_db: f32) -> Carrier {
         Carrier {
