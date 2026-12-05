@@ -212,20 +212,20 @@ decsat scan capture.raw --format cu8 --rate 2400000 --decode --only stdc --out d
 ```
 
 On a 12-minute capture of AOR-E at 2.4 MS/s, the scan names the NCS and
-11 LES TDMs, and decodes them all at once. Its report (shortened):
+15 LES TDMs, and decodes them all at once. Its report (shortened):
 
 ```
 identifying…
-  #4  BPSK, Inmarsat-C (STD-C) TDM, the STD-C decoder reads it (unique word: 31 of 31 rows' changes), 1.2 kS/s α 0.35
-  #18  BPSK, Inmarsat-C (STD-C) TDM, the STD-C decoder reads it (unique word: 31 of 31 rows' changes), 1.2 kS/s α 0.35
+  #8  BPSK, Inmarsat-C (STD-C) TDM, the STD-C decoder reads it (unique word: 31 of 31 rows' changes), 1.2 kS/s α 0.35
+  #22  BPSK, Inmarsat-C (STD-C) TDM, the STD-C decoder reads it (unique word: 31 of 31 rows' changes), 1.2 kS/s α 0.35
 …
-#### #4  -904.5 kHz  Inmarsat-C (STD-C) 1200 Bd TDM → frames (1.2 kS/s)
+#### #8  -904.3 kHz  Inmarsat-C (STD-C) 1200 Bd TDM → frames (1.2 kS/s)
 == LES TDM 104 Vizada-Telenor, Norway · 82 frames · last 733 at 01:45:33.12 UTC
 Inmarsat-C: 82 frames (0 missed), carrier +113.8 Hz, Es/N0 8.8 dB · last frame 733 (01:45:33.12 UTC), channel BER 0.00 % · 0 phase jumps in all
   packets: 466 good, 0 without checksum, 0 bad · Signalling Channel 328, Bulletin Board 82, Logical Channel Clear 16, …
   messages: 4 (4 whole, 0 EGC, 0 EGC repeats dropped), 0 still open
 …
-#### #18  +950.7 kHz  Inmarsat-C (STD-C) 1200 Bd TDM → frames (1.2 kS/s)
+#### #22  +950.5 kHz  Inmarsat-C (STD-C) 1200 Bd TDM → frames (1.2 kS/s)
 == NCS 144 · 82 frames · last 733 at 01:45:33.12 UTC
   packets: 252 good, 0 without checksum, 0 bad · Signalling Channel 82, Bulletin Board 82, Login Acknowledgement 32, …
   messages: 2 (2 whole, 2 EGC, 0 EGC repeats dropped), 0 still open
@@ -241,6 +241,11 @@ Message · LES 104 channel 1 · to MES 4xxxxxx · reference 5xxxxx · store and 
 
 A carrier that is the same as one above it in the list (two peaks of one
 carrier) is decoded once.
+
+From a file, the scan reads the whole capture for its list of carriers,
+so it also finds a carrier that is on for only part of it: an LES TDM
+comes and goes (LES 105 was on for 160 s of those 12 minutes). Identify
+then listens to such a carrier where it was on.
 
 ### Live, with an RTL-SDR
 

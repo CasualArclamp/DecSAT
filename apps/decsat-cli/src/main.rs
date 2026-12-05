@@ -667,13 +667,58 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
         }
     }
     // The list a few times over: a weak carrier near the threshold (an
-    // Inmarsat-C TDM at 7 dB) is in some lists and not others.
+    // Inmarsat-C TDM at 7 dB) is in some lists and not others. And over
+    // the whole capture: the file is read as fast as it goes, so a few
+    // takes cover wherever the reading happened to be, and a carrier on
+    // for part of it was listed by chance (LES 105, on for 160 s of a
+    // 720 s capture: in 1 scan of 3).
+    let file_samples = std::fs::metadata(&file)
+        .ok()
+        .map(|m| m.len() / fmt.bytes_per_sample() as u64);
+    let t_list = Instant::now();
     let mut takes = vec![front.carriers];
-    for _ in 1..CARRIER_TAKES {
+    // Where in the capture each take was (samples read by then).
+    let mut at = vec![front.samples];
+    let mut read = front.samples;
+    while takes.len() < CARRIER_TAKES
+        || file_samples.is_some_and(|n| read < n) && t_list.elapsed() < CARRIER_LIST_MAX
+    {
         std::thread::sleep(Duration::from_millis(500));
-        takes.push(eng.front().carriers);
+        let f = eng.front();
+        read = f.samples;
+        takes.push(f.carriers);
+        at.push(f.samples);
+    }
+    if let Some(n) = file_samples.filter(|&n| read < n) {
+        println!(
+            "
+carriers listed from the first {:.0} s of the {:.0} s capture (the rest was not read within {} s)",
+            read as f64 / rate,
+            n as f64 / rate,
+            CARRIER_LIST_MAX.as_secs()
+        );
     }
     let carriers = carriers_seen_twice(&takes);
+    // A carrier in under three quarters of the takes of a whole capture may
+    // be on for part of it: where it was seen, so that Identify can be made
+    // to listen there (see `OnAir`).
+    let on_air: Vec<Option<OnAir>> = carriers
+        .iter()
+        .map(|c| {
+            let n = file_samples.filter(|&n| read >= n && n > 0)?;
+            let seen: Vec<u64> = takes
+                .iter()
+                .zip(&at)
+                .filter(|(t, _)| t.iter().any(|x| same_carrier(x, c)))
+                .map(|(_, &p)| p % n)
+                .collect();
+            (seen.len() * 4 < takes.len() * 3).then(|| OnAir {
+                seen,
+                reach: read / takes.len() as u64,
+                len: n,
+            })
+        })
+        .collect();
     if carriers.is_empty() {
         println!("no carriers found");
         return Ok(());
@@ -681,6 +726,7 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
     println!("\n{} carriers:", carriers.len());
 
     let mut ids = Vec::new();
+    let mut settings = Vec::new();
     for (i, c) in carriers.iter().enumerate() {
         println!(
             "  #{i}  {:+9.1} kHz  ~{:>8.1} kS/s  {:6.1} kHz wide  {:5.1} dB{}",
@@ -695,19 +741,25 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
         } else {
             c.vfo_bandwidth_among(&carriers)
         };
-        ids.push(eng.add_vfo(VfoSettings::new(
-            format!("#{i}"),
-            c.center_hz,
-            bw,
-            DecoderKind::Identify,
-        )));
+        let s = VfoSettings::new(format!("#{i}"), c.center_hz, bw, DecoderKind::Identify);
+        ids.push(eng.add_vfo(s.clone()));
+        settings.push(s);
     }
 
     println!("\nidentifying…");
     let mut found = vec![None; ids.len()];
+    // Part-time carriers whose answer named nothing and came from where they
+    // were off the air: heard again where they are on, below.
+    let mut again = vec![false; ids.len()];
     let t_id = Instant::now();
-    while found.iter().any(Option::is_none) && t0.elapsed().as_secs_f64() < timeout {
+    while found.iter().zip(&again).any(|(f, &a)| f.is_none() && !a)
+        && t_id.elapsed().as_secs_f64() < timeout
+    {
+        let pos = eng.front().samples;
         for (i, &id) in ids.iter().enumerate() {
+            if again[i] {
+                continue;
+            }
             // A provisional answer (too short a listen) is taken only once
             // the VFO has heard a while of signal, as the GUI's survey
             // does: a slow carrier's first 2 s can miss what the longer
@@ -722,18 +774,58 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
                     || t_id.elapsed() > SCAN_PROVISIONAL_WALL)
                 && let Some(ident) = st.identification
             {
+                if names_nothing(&ident) && on_air[i].as_ref().is_some_and(|o| !o.covers(pos)) {
+                    eng.remove_vfo(id);
+                    again[i] = true;
+                    continue;
+                }
                 println!("  #{i}  {}", ident.summary());
                 found[i] = Some(ident);
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    drop(eng);
+    // The second listen: the capture opened again where the carrier was
+    // seen, Identify on it alone (LES 105, on 185–345 s of a 720 s
+    // capture, was "no signal" from its first seconds).
+    for i in (0..ids.len()).filter(|&i| again[i]) {
+        let Some(o) = &on_air[i] else { continue };
+        let at = o.listen_at();
+        let reader = IqFileReader::open(&file, fmt, rate, 1 << 16)?.skip_samples(at)?;
+        let mut eng = Engine::start(
+            Box::new(reader),
+            EngineOptions {
+                realtime: false,
+                loop_file: true,
+                ..Default::default()
+            },
+        );
+        let id = eng.add_vfo(settings[i].clone());
+        let t = Instant::now();
+        while t.elapsed() < SCAN_AGAIN_WALL {
+            if let Some(st) = eng.vfo_status(id)
+                && (!st.provisional
+                    || st.listened_s > SCAN_PROVISIONAL_S
+                    || t.elapsed() > SCAN_PROVISIONAL_WALL)
+                && let Some(ident) = st.identification
+            {
+                println!(
+                    "  #{i}  {} (heard from {:.0} s in, where it was on the air)",
+                    ident.summary(),
+                    at as f64 / rate
+                );
+                found[i] = Some(ident);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     for (i, f) in found.iter().enumerate() {
         if f.is_none() {
             println!("  #{i}  (no result within {timeout:.0} s)");
         }
     }
-    drop(eng);
     if !decode {
         return Ok(());
     }
@@ -882,16 +974,60 @@ const STDC_VFO_BW: f64 = 4000.0;
 /// listed apart finds its carrier's unique word too).
 const STDC_SAME_CARRIER_HZ: f64 = 1500.0;
 
-/// Carrier lists `scan` takes, half a second apart.
+/// Carrier lists `scan` takes, half a second apart, at least; from a file,
+/// until the whole capture has been read.
 const CARRIER_TAKES: usize = 5;
+/// The most time `scan` spends reading a capture for its carrier list.
+const CARRIER_LIST_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The carriers in at least two of `takes`, each as in the take where it
-/// stood highest, in frequency order. The same carrier in two takes: the
+/// Where a part-time carrier was seen in a capture read whole: the read
+/// positions (samples into the capture) of the takes it was in. Taken to be
+/// on within `reach` (a take's spacing) of any of them.
+struct OnAir {
+    seen: Vec<u64>,
+    reach: u64,
+    len: u64,
+}
+
+impl OnAir {
+    /// Where to listen again: the middle of where it was seen.
+    fn listen_at(&self) -> u64 {
+        let mut s = self.seen.clone();
+        s.sort_unstable();
+        s[s.len() / 2]
+    }
+
+    /// Whether the reading at `pos` samples (from the start, the capture
+    /// looping) is where the carrier was seen.
+    fn covers(&self, pos: u64) -> bool {
+        let p = pos % self.len;
+        self.seen.iter().any(|&s| {
+            let d = p.abs_diff(s);
+            d.min(self.len - d) <= self.reach
+        })
+    }
+}
+
+/// Identify's answer names no decoder (Viterbi, tried on any plain PSK
+/// carrier, aside): "no signal", "modulated", a CW line.
+fn names_nothing(ident: &decsat_engine::Identification) -> bool {
+    decoders_for(ident)
+        .iter()
+        .all(|&k| k == decsat_engine::DecoderKind::Viterbi)
+}
+
+/// The same carrier in two lists: the centres within half the wider one's
+/// width (or 500 Hz).
+fn same_carrier(a: &decsat_engine::Carrier, b: &decsat_engine::Carrier) -> bool {
+    (a.center_hz - b.center_hz).abs() <= (a.bandwidth_hz.max(b.bandwidth_hz) / 2.0).max(500.0)
+}
+
+/// The carriers in at least two of `takes` (and one in eight, when there
+/// are many: a stray of noise is in one or two), each as in the take where
+/// it stood highest, in frequency order. The same carrier in two takes: the
 /// centres within half the wider one's width (or 500 Hz).
 fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engine::Carrier> {
-    let same = |a: &decsat_engine::Carrier, b: &decsat_engine::Carrier| {
-        (a.center_hz - b.center_hz).abs() <= (a.bandwidth_hz.max(b.bandwidth_hz) / 2.0).max(500.0)
-    };
+    let same = same_carrier;
     let mut out: Vec<(decsat_engine::Carrier, usize)> = Vec::new();
     for take in takes {
         for c in take {
@@ -923,7 +1059,7 @@ fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engi
     }
     let mut kept: Vec<_> = merged
         .into_iter()
-        .filter(|&(_, n)| n >= 2.min(takes.len()))
+        .filter(|&(_, n)| n >= (takes.len() / 8).max(2).min(takes.len()))
         .map(|(c, _)| c)
         .collect();
     kept.sort_by(|a, b| a.center_hz.total_cmp(&b.center_hz));
@@ -933,6 +1069,8 @@ fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engi
 /// How much signal a VFO hears, s, before `scan` takes a provisional
 /// answer instead of waiting for Identify's longer listen.
 const SCAN_PROVISIONAL_S: f64 = 8.0;
+/// The most a part-time carrier's second listen takes.
+const SCAN_AGAIN_WALL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Wall time after which a scan takes a provisional answer anyway (before
 /// its 30 s default timeout gives up).
 const SCAN_PROVISIONAL_WALL: std::time::Duration = std::time::Duration::from_secs(20);
@@ -1355,6 +1493,56 @@ mod tests {
         let kept = carriers_seen_twice(&takes);
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0].center_hz, 20_400.0);
+    }
+
+    /// With many takes (a whole capture read), a carrier in two of 24 is a
+    /// stray of noise; one in five, a part-time or weak carrier, stays.
+    #[test]
+    fn many_takes_ask_one_in_eight() {
+        let c = |f: f64| decsat_engine::Carrier {
+            center_hz: f,
+            bandwidth_hz: 1500.0,
+            symbol_rate_hz: 1200.0,
+            snr_db: 10.0,
+            narrow: false,
+            rough: false,
+        };
+        let takes: Vec<Vec<_>> = (0..24)
+            .map(|k| {
+                let mut t = vec![c(0.0)];
+                if k < 2 {
+                    t.push(c(30_000.0));
+                }
+                if k % 5 == 0 {
+                    t.push(c(60_000.0));
+                }
+                t
+            })
+            .collect();
+        let kept: Vec<f64> = carriers_seen_twice(&takes)
+            .iter()
+            .map(|c| c.center_hz)
+            .collect();
+        assert_eq!(kept, [0.0, 60_000.0]);
+    }
+
+    /// Where a part-time carrier was seen, across the capture's loop.
+    #[test]
+    fn on_air_is_where_it_was_seen() {
+        let o = OnAir {
+            seen: vec![450, 500, 550],
+            reach: 30,
+            len: 1000,
+        };
+        assert!(o.covers(470) && o.covers(1520) && !o.covers(300) && !o.covers(1300));
+        assert_eq!(o.listen_at(), 500);
+        // Seen at the end and the start: near both, through the seam.
+        let o = OnAir {
+            seen: vec![990, 5],
+            reach: 30,
+            len: 1000,
+        };
+        assert!(o.covers(1010) && o.covers(970) && !o.covers(500));
     }
     use decsat_engine::bgan::spec::BGAN_VFO_BW;
     use decsat_engine::{DecoderKind, Verdict, VfoSettings};

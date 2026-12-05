@@ -107,6 +107,16 @@ impl IqFileReader {
     pub fn format(&self) -> SampleFormat {
         self.fmt
     }
+
+    /// Start `n` samples into the capture: the next [`IqSource::read`]
+    /// begins there (a rewind still goes back to the start).
+    pub fn skip_samples(mut self, n: u64) -> Result<Self> {
+        let width = self.fmt.bytes_per_sample() as u64 / if self.mono { 2 } else { 1 };
+        let bytes = self.len.map_or(n * width, |len| (n * width).min(len));
+        self.inner.seek(SeekFrom::Start(self.start + bytes))?;
+        self.pos = bytes;
+        Ok(self)
+    }
 }
 
 impl IqSource for IqFileReader {

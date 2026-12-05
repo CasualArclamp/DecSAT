@@ -883,6 +883,29 @@ each. Nothing else is named. What was found:
   1.5 kHz of one is not decoded twice. The report gives frames for now;
   packets, messages and the LES's name come with steps 4 and 5.
 
+**The scan's carrier list, 2026-12-05** (a 1.8 MS/s recording of 14 LES
+TDMs; the 2.4 MS/s capture again):
+
+- **LES 101 missed.** The list's finer look (110 Hz bins) is noisy, and a
+  dip in a TDM's middle was sometimes taken for its top: 16–21 kS/s for
+  a 4 kHz carrier. The Identify VFO sized from that was wider than the
+  12 kHz the unique-word test takes, and over its neighbours: "more than
+  one carrier". A listed rate is now held to the occupied width when it
+  reads over 1.5 times it (`carriers::enbw_bins`, as `estimate_band`).
+- **Carriers missed by where the list was taken.** `scan` reads a file
+  as fast as it goes and took its five lists in its first 2 s of wall
+  time, wherever the reading was. On the 2.4 MS/s capture that missed
+  four weak TDMs on the air throughout (LES 21, 1, 2 and 4, about 10 dB,
+  in 5–13 of 24 lists) and listed LES 105, on for 185–345 s of 720 s, in
+  1 scan of 3. The list is now taken every 0.5 s until the whole capture
+  has been read (at most 60 s; 11.5 s there), a carrier kept if in two
+  lists and one in eight. Identify listens from wherever the reading is,
+  so a carrier in under three quarters of the lists whose answer names
+  nothing and came from where it was not seen is heard again on the
+  capture opened at the middle of where it was. 16 carriers named in 3
+  of 3 scans (was 11), 20 messages (was 14); the 1.8 MS/s, 625 and
+  78 kS/s recordings as before.
+
 ### Where the code goes (proposed)
 
 - `crates/decsat-stdc`, a new crate like `decsat-bgan`: the frame layer

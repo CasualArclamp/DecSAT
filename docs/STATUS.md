@@ -6581,9 +6581,14 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
   the squared spectrum, then `PskDemod` at 1200 Bd with a narrow loop.
   Live from rtl_tcp on the NCS and LES 112.
 - **Detection:** Identify names a carrier by its unique word at 1200 Bd,
-  with a second look after 6 s of signal. All 11 Inmarsat-C carriers of a
-  live 2.4 MS/s capture named in 6 of 6 scans; `scan --decode --only
-  stdc` decodes them at once.
+  with a second look after 6 s of signal. All 16 Inmarsat-C carriers of a
+  live 2.4 MS/s capture (the NCS and 15 LES TDMs) named in 3 of 3 scans;
+  `scan --decode --only stdc` decodes them at once. `scan` reads a whole
+  capture for its carrier list (it had looked at 2 s, wherever the fast
+  reading was, and missed four weak TDMs and the part-time LES 105), and
+  hears a part-time carrier again where it was on. A carrier's rate in
+  the list is held to its occupied width (a noisy fine spectrum had put
+  LES 101 at 21 kS/s, its Identify VFO then too wide).
 - **Packets** (`decsat-stdc::packet`): every type in words with its
   checksum; the card; Record writes `.frm` (SatDump's layout) and JSON
   Lines.
