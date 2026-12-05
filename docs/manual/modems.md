@@ -41,6 +41,31 @@ modems". Thus the VFO finds the other parameters from the signal:
    the descrambler that gives frames with a correct check. To set the
    descrambler yourself, see [Descramblers](descramblers.md).
 
+### A unique word that is not standard
+
+Some modems send a unique word that is not the standard word. Then the
+VFO cannot find F50B8h or F8DD4258h. There are two procedures:
+
+- **Type the word.** Put it in the **Unique word** field of the VFO, or
+  give `--uw` on the command line. Write it in hex (`F50B8`, `0xF50B8`) or
+  in bits (`0b1111…`). The word has 8 to 32 bits, most significant bit
+  first. The VFO looks for it at each carrier phase ambiguity, as for the
+  standard words. The frame is then the codeword after this word.
+- **Let the VFO find it.** Leave the field empty. If the VFO does not find
+  a standard word, it looks for an unknown word:
+  1. It puts 8 frames on top of each other at the frame length of each
+     code (2964 bits, 16 320 bits).
+  2. It looks for one run of bits that is the same in the frames. The run
+     must be about as long as the standard word of that code.
+  3. It uses that run as the unique word. It tries each start in the run
+     and each phase ambiguity.
+  4. It keeps the first choice that gives frames that decode. If no choice
+     decodes, it starts the search again later.
+
+  The VFO card and the `tpc:` line of the command line show the word with
+  *"found blind"*. The search finds a word of the standard length only, in
+  a frame of the standard length.
+
 **Comtech TPC 7/8** uses the same decoder. The decoder accepts each unique
 word that it finds. There is no document for this format. It was worked out
 from a live 171.43 kS/s QPSK carrier:

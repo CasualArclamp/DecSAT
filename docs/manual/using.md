@@ -258,6 +258,14 @@ constellation) and a guess with a label:
   TPC 2964 unique word every 2964 bits.
 - Identify names such a carrier as Comtech TPC 7/8 if it has the unique
   word of Comtech TPC 7/8 every 16 320 bits.
+- Identify names **square 16QAM** (of SCPC modems, Comtech among them) as
+  16QAM. Its fourth power has a line, as QPSK has. Thus Identify locks it
+  again as 16QAM. It names it 16QAM if the I and Q values fall on two
+  levels (1 : 3) and the 16QAM decisions fit better. This works from about
+  13 dB MER. Before, Identify named such carriers QPSK or 16APSK.
+- If Identify names the modulation incorrectly, set it yourself: the
+  **Modulation** field of a TPC or CDM VFO (BPSK, QPSK, 8PSK, 8QAM,
+  16QAM), or the **Constellation** field of a PSK VFO.
 
 Identify also names the signals of the **Intelsat 19 DAMA network**:
 

@@ -639,12 +639,106 @@ pub struct TpcStats {
     pub slips: u64,
     /// TPC 7/8: the last decoded frame's 24 overhead bits.
     pub overhead: Option<u32>,
+    /// The UW in use when it is not the code's own: the user's, or one
+    /// found blind (see [`TpcRx::set_uw`] and [`TpcRx`]'s blind search).
+    #[serde(default)]
+    pub uw: Option<String>,
 }
 
 impl TpcStats {
     pub fn channel_ber(&self) -> f64 {
         self.corrected_bits as f64 / self.data_bits.max(1) as f64
     }
+}
+
+/// A unique word that replaces the codes' own: up to 32 bits, sent MSB
+/// first. A modem set to a non-standard UW, or a code whose UW is not
+/// the one in the manual, sends the same frame with other UW bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uw {
+    pub bits: u32,
+    pub len: usize,
+}
+
+impl Uw {
+    /// The UW as text: `0x` and hex when its length is a whole number of
+    /// hex digits, else the bits.
+    pub fn describe(self) -> String {
+        if self.len.is_multiple_of(4) {
+            format!("0x{:0w$X} ({} bits)", self.bits, self.len, w = self.len / 4)
+        } else {
+            let b: String = (0..self.len)
+                .map(|i| {
+                    if (self.bits >> (self.len - 1 - i)) & 1 == 1 {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect();
+            format!("{b} ({} bits)", self.len)
+        }
+    }
+}
+
+/// Read a UW the user typed: hex (`F50B8`, `0xF50B8`: 4 bits a digit) or
+/// bits (`0b1111…`, or 8 or more of only 0 and 1). Spaces and `_` are
+/// ignored. 8 to 32 bits.
+pub fn parse_uw(text: &str) -> Result<Uw, String> {
+    let t: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '_')
+        .collect();
+    let lower = t.to_ascii_lowercase();
+    let (digits, radix) = if let Some(b) = lower.strip_prefix("0b") {
+        (b.to_string(), 2)
+    } else if let Some(h) = lower.strip_prefix("0x") {
+        (h.to_string(), 16)
+    } else if lower.len() >= 8 && lower.chars().all(|c| c == '0' || c == '1') {
+        (lower.clone(), 2)
+    } else {
+        (lower.clone(), 16)
+    };
+    let len = if radix == 2 {
+        digits.len()
+    } else {
+        4 * digits.len()
+    };
+    if !(8..=32).contains(&len) {
+        return Err(format!("a UW is 8 to 32 bits; \"{text}\" is {len}"));
+    }
+    let bits = u32::from_str_radix(&digits, radix)
+        .map_err(|_| format!("\"{text}\" is not hex or bits"))?;
+    Ok(Uw { bits, len })
+}
+
+/// The blind UW search: searches for the codes' own UWs that found
+/// nothing before the held symbols are folded at each code's frame length.
+const BLIND_AFTER: u32 = 4;
+/// Frames folded, and how many of them must agree at a bit for it to
+/// count as constant (random data agree so at 7 % of bits; a run of 8
+/// such bits by chance is ~10⁻⁹ a place).
+const BLIND_FRAMES: usize = 8;
+const BLIND_AGREE: usize = 7;
+/// The most constant bits beyond the UW's length a run may have (more is
+/// constant data, not a UW), and the most of a frame that may be constant.
+const BLIND_SPARE: usize = 16;
+const BLIND_MAX_SHARE: f32 = 0.1;
+/// Frames a blind candidate (a start in the run and an orientation) is
+/// given to decode before the next is tried.
+const BLIND_TRIAL: u64 = 24;
+/// Frames that must decode for a blind candidate to be kept.
+const BLIND_DECODED: u64 = 2;
+
+/// A UW found blind and being tried: where the constant run starts, the
+/// candidates (bit shift into the run, orientation), the one on trial, and
+/// the receiver's counts when its trial began.
+#[derive(Debug, Clone)]
+struct Blind {
+    candidates: Vec<(usize, Orientation)>,
+    trial: usize,
+    frames_at: u64,
+    decoded_at: u64,
 }
 
 /// Frames gathered before the structure search, and the most kept.
@@ -709,6 +803,20 @@ pub struct TpcRx {
     /// Whether each frame the last [`TpcRx::push`] put out decoded (false:
     /// its bits are as received, errors and all).
     converged: Vec<bool>,
+    /// A UW in place of the codes' own: the user's, or one found blind.
+    /// Each code's frame is then its block after this UW.
+    uw: Option<Uw>,
+    /// The user set the UW: no blind search.
+    uw_by_user: bool,
+    /// Whether to look for an unknown UW when the codes' own are not found.
+    blind_search: bool,
+    /// Searches in a row that found no UW (paces the blind search).
+    failed_searches: u32,
+    /// The blind UW on trial, if any.
+    blind: Option<Blind>,
+    /// Blind searches whose candidates all failed: each doubles the wait
+    /// before the next (a trial runs the structure search, which is dear).
+    blind_gave_up: u32,
     pub stats: TpcStats,
 }
 
@@ -743,9 +851,9 @@ fn soft_bits(m: Mapper, s: Iq, (rot, conj, inv): Orientation, out: &mut Vec<f32>
     }
 }
 
-/// Bits of `code`'s UW wrong at bit `at` of `bits`.
-fn uw_errors(code: Code, bits: &[f32], at: usize) -> u32 {
-    let (uw, len) = (code.uw(), code.uw_len());
+/// Bits of `uw` wrong at bit `at` of `bits`.
+fn uw_errors(uw: Uw, bits: &[f32], at: usize) -> u32 {
+    let Uw { bits: uw, len } = uw;
     (0..len)
         .filter(|&i| {
             let want = (uw >> (len - 1 - i)) & 1;
@@ -776,8 +884,46 @@ impl TpcRx {
             ident_seen: 0,
             misses: 0,
             converged: Vec::new(),
+            uw: None,
+            uw_by_user: false,
+            blind_search: false,
+            failed_searches: 0,
+            blind: None,
+            blind_gave_up: 0,
             stats: TpcStats::default(),
         }
+    }
+
+    /// Look for `uw` in place of the codes' own UWs, under every
+    /// orientation as for theirs; each code's frame is then its block after
+    /// this UW. For a modem set to a UW of its own.
+    pub fn set_uw(&mut self, uw: Uw) {
+        self.uw = Some(uw);
+        self.uw_by_user = true;
+        self.blind = None;
+        self.stats.uw = Some(format!("{}, as set", uw.describe()));
+    }
+
+    /// When neither code's own UW is found, look for a UW blind: fold the
+    /// held bits at each code's frame length, take a run of bits that is
+    /// the same in every frame as the UW, and try each start in it and
+    /// each orientation until the frames decode. Off for Identify's quick
+    /// look; the decoder turns it on. Not with a UW the user set.
+    pub fn set_blind_search(&mut self, on: bool) {
+        self.blind_search = on;
+    }
+
+    /// The UW looked for when receiving `code`.
+    fn uw_of(&self, code: Code) -> Uw {
+        self.uw.unwrap_or(Uw {
+            bits: code.uw(),
+            len: code.uw_len(),
+        })
+    }
+
+    /// Bits a frame of `code`, its UW (as [`TpcRx::uw_of`]) included.
+    fn frame_of(&self, code: Code) -> usize {
+        code.frame() - code.uw_len() + self.uw_of(code).len
     }
 
     /// Whether each frame the last [`TpcRx::push`] put out decoded, in the
@@ -799,7 +945,7 @@ impl TpcRx {
 
     /// Bits a frame (UW included), as [`TpcRx::data_bits`].
     pub fn frame_bits(&self) -> usize {
-        self.code.unwrap_or(Code::Tpc2964).frame()
+        self.frame_of(self.code.unwrap_or(Code::Tpc2964))
     }
 
     /// Hold more symbols.
@@ -872,9 +1018,23 @@ impl TpcRx {
     }
 
     /// Symbols a search for `code`'s UW looks through: every start in a
-    /// frame, and the frames from there.
+    /// frame, and the frames from there. With the blind search on, enough
+    /// for it to fold [`BLIND_FRAMES`] frames too.
     fn need(&self, code: Code) -> usize {
-        (code.frame() + UW_FRAMES * code.frame() + code.uw_len()).div_ceil(self.per())
+        let f = self.frame_of(code);
+        let uw = self.uw_of(code).len;
+        let frames = if self.blind_search && !self.uw_by_user {
+            (UW_FRAMES + 1).max(BLIND_FRAMES + 1)
+        } else {
+            UW_FRAMES + 1
+        };
+        (frames * f + uw).div_ceil(self.per())
+    }
+
+    /// UW bit errors allowed: [`UW_ERRORS`] in the codes' 20- and 32-bit
+    /// UWs, fewer in a shorter one (one in 8 bits).
+    fn allowed(uw: Uw) -> u32 {
+        (uw.len * 3 / 20).clamp(1, UW_ERRORS as usize) as u32
     }
 
     /// Look for each code's UW, frame after frame, in the newest held
@@ -886,7 +1046,7 @@ impl TpcRx {
             .iter()
             .copied()
             .filter(|&c| {
-                self.held.len() >= self.need(c) && self.since[c.index()] >= c.frame() / per
+                self.held.len() >= self.need(c) && self.since[c.index()] >= self.frame_of(c) / per
             })
             .collect();
         let mut found = None;
@@ -902,15 +1062,16 @@ impl TpcRx {
                     soft_bits(self.mapper, s, o, &mut bits);
                 }
                 for &c in &due {
-                    // This code's window: its newest `need` symbols.
-                    let base = (span - self.need(c)) * per;
-                    let f = c.frame();
+                    let (uw, f) = (self.uw_of(c), self.frame_of(c));
+                    // This code's window: its newest UW_FRAMES frames and
+                    // a frame of starts before them.
+                    let base = span * per - ((UW_FRAMES + 1) * f + uw.len);
                     for off in 0..f {
                         let mut errors = 0;
                         let mut valid = true;
                         for m in 0..UW_FRAMES {
-                            let e = uw_errors(c, &bits, base + off + m * f);
-                            if e > UW_ERRORS {
+                            let e = uw_errors(uw, &bits, base + off + m * f);
+                            if e > Self::allowed(uw) {
                                 valid = false;
                                 break;
                             }
@@ -932,13 +1093,24 @@ impl TpcRx {
             for &c in &due {
                 self.since[c.index()] = 0;
             }
+            if found.is_none() {
+                self.failed_searches += 1;
+            }
         }
         if let Some((c, o, at)) = found {
             self.found_code(c);
             self.lock = Some((o, at));
             self.misses = 0;
+            self.failed_searches = 0;
             self.stats.uw_locked = true;
             self.set_orientation(o);
+            return true;
+        }
+        if self.blind_search
+            && !self.uw_by_user
+            && self.failed_searches >= BLIND_AFTER << self.blind_gave_up.min(6)
+            && self.find_blind()
+        {
             return true;
         }
         // Keep what the longest search needs, and try again with more.
@@ -946,6 +1118,158 @@ impl TpcRx {
         let drop = self.held.len().saturating_sub(keep);
         self.held.drain(..drop);
         false
+    }
+
+    /// The blind UW search: for each code, fold the newest [`BLIND_FRAMES`]
+    /// frames' hard bits on each other at its frame length (its own UW's
+    /// length taken for the unknown one's) and look for one run of bits
+    /// the same in (nearly) every frame, about a UW long. Found, it is
+    /// tried as the UW: [`TpcRx::next_blind`] says how.
+    fn find_blind(&mut self) -> bool {
+        self.failed_searches = 0;
+        self.uw = None;
+        let per = self.per();
+        let o0 = self.orientations()[0];
+        for code in Code::ALL {
+            let (f, len) = (code.frame(), code.uw_len());
+            let span = (BLIND_FRAMES * f).div_ceil(per);
+            if self.held.len() < span {
+                continue;
+            }
+            let s0 = self.held.len() - span;
+            let at0 = s0 * per;
+            let bits: Vec<bool> = self
+                .soft_at(o0, at0, BLIND_FRAMES * f)
+                .iter()
+                .map(|&v| v < 0.0)
+                .collect();
+            // A bit is constant when BLIND_AGREE of the frames agree on it.
+            let constant: Vec<bool> = (0..f)
+                .map(|p| {
+                    let ones = (0..BLIND_FRAMES).filter(|&m| bits[p + m * f]).count();
+                    ones >= BLIND_AGREE || BLIND_FRAMES - ones >= BLIND_AGREE
+                })
+                .collect();
+            let share = constant.iter().filter(|&&c| c).count() as f32 / f as f32;
+            if share > BLIND_MAX_SHARE {
+                continue; // constant data, or no modulation: not a UW
+            }
+            // Runs round the frame (it starts anywhere): from each start
+            // that follows a varying bit.
+            let mut runs = Vec::new();
+            for p in 0..f {
+                if constant[p] && !constant[(p + f - 1) % f] {
+                    let n = (0..f).take_while(|&k| constant[(p + k) % f]).count();
+                    if (len..=len + BLIND_SPARE).contains(&n) {
+                        runs.push((p, n));
+                    }
+                }
+            }
+            // One run, or it is not clear which is the UW.
+            let [(p, n)] = runs[..] else { continue };
+            let mut candidates = Vec::new();
+            for shift in 0..=n - len {
+                for o in self.orientations() {
+                    candidates.push((shift, o));
+                }
+            }
+            self.blind = Some(Blind {
+                candidates,
+                trial: 0,
+                frames_at: self.stats.frames,
+                decoded_at: self.stats.decoded,
+            });
+            // The run in the first folded frame; it recurs a frame on.
+            let run_at = at0 + p;
+            self.found_code(code);
+            self.start_blind(run_at, len);
+            return true;
+        }
+        false
+    }
+
+    /// Put the blind candidate on trial whose UW starts at bit `at` of the
+    /// held symbols: the UW is what its bits read under its orientation.
+    fn start_blind(&mut self, at: usize, len: usize) {
+        let Some(b) = &self.blind else { return };
+        let (_, o) = b.candidates[b.trial];
+        let n = b.candidates.len();
+        let trial = b.trial;
+        let bits = self
+            .soft_at(o, at, len)
+            .iter()
+            .fold(0u32, |a, &v| (a << 1) | u32::from(v < 0.0));
+        let uw = Uw { bits, len };
+        self.uw = Some(uw);
+        self.lock = Some((o, at));
+        self.misses = 0;
+        self.layout = None;
+        self.ident.clear();
+        self.ident_seen = 0;
+        self.stats.uw_locked = true;
+        self.stats.structure = None;
+        self.stats.fit = 0.0;
+        self.set_orientation(o);
+        self.stats.uw = Some(format!(
+            "{}, found blind (try {} of {n})",
+            uw.describe(),
+            trial + 1
+        ));
+        if let Some(b) = &mut self.blind {
+            b.frames_at = self.stats.frames;
+            b.decoded_at = self.stats.decoded;
+        }
+        if self.code == Some(Code::Comtech78) {
+            self.layout = Some(Layout::comtech78());
+        }
+    }
+
+    /// After a frame at bit `at` (its UW's start) under a blind candidate:
+    /// kept once [`BLIND_DECODED`] frames decode; after [`BLIND_TRIAL`]
+    /// without, the next candidate goes on trial at its place in this
+    /// frame, or, with none left, the search starts over. Returns the
+    /// new lock when it moved.
+    fn next_blind(&mut self, at: usize) -> Option<(Orientation, usize)> {
+        let b = self.blind.as_ref()?;
+        if self.stats.decoded - b.decoded_at >= BLIND_DECODED {
+            let uw = self.uw?;
+            self.stats.uw = Some(format!("{}, found blind", uw.describe()));
+            self.blind = None;
+            return None;
+        }
+        if self.stats.frames - b.frames_at < BLIND_TRIAL {
+            return None;
+        }
+        let (shift, _) = b.candidates[b.trial];
+        let len = self.uw?.len;
+        let run_at = at.checked_sub(shift)?;
+        let trial = b.trial + 1;
+        if trial >= b.candidates.len() {
+            self.give_up_blind();
+            return None;
+        }
+        let (shift2, _) = b.candidates[trial];
+        if let Some(b) = &mut self.blind {
+            b.trial = trial;
+        }
+        self.start_blind(run_at + shift2, len);
+        self.lock
+    }
+
+    /// No blind candidate decoded: back to looking for the codes' own UWs.
+    fn give_up_blind(&mut self) {
+        self.blind = None;
+        self.blind_gave_up += 1;
+        self.uw = None;
+        self.code = None;
+        self.layout = None;
+        self.search = Code::ALL.to_vec();
+        self.stats.code = None;
+        self.stats.uw = None;
+        self.stats.structure = None;
+        self.ident.clear();
+        self.ident_seen = 0;
+        self.lost();
     }
 
     /// `code`'s UW has been found: keep to it. TPC 7/8's layout is known
@@ -974,7 +1298,8 @@ impl TpcRx {
     /// both appear. `None` when there is not yet enough signal to tell.
     fn repair(&self, code: Code, at: usize) -> Option<Option<(Orientation, usize)>> {
         let per = self.per();
-        let (frame, uw_len) = (code.frame(), code.uw_len());
+        let (uw, frame) = (self.uw_of(code), self.frame_of(code));
+        let uw_len = uw.len;
         if (at + SLIP * per + frame + uw_len).div_ceil(per) > self.held.len() {
             return None;
         }
@@ -986,7 +1311,7 @@ impl TpcRx {
             let a = a as usize;
             for o in self.orientations() {
                 if (0..2).all(|m| {
-                    uw_errors(code, &self.soft_at(o, a + m * frame, uw_len), 0) <= UW_ERRORS
+                    uw_errors(uw, &self.soft_at(o, a + m * frame, uw_len), 0) <= Self::allowed(uw)
                 }) {
                     return Some(Some((o, a)));
                 }
@@ -1000,13 +1325,23 @@ impl TpcRx {
         let Some(code) = self.code else {
             return;
         };
-        let (frame, uw_len) = (code.frame(), code.uw_len());
         while let Some((mut o, mut at)) = self.lock {
+            // A blind candidate's trial can change the UW between frames.
+            let (uw, frame) = (self.uw_of(code), self.frame_of(code));
+            let uw_len = uw.len;
             if (at + frame).div_ceil(per) > self.held.len() {
                 break;
             }
+            // A blind UW on trial: kept, or the next candidate tried here
+            // (or, none left, the search starts over).
+            if self.blind.is_some() {
+                self.next_blind(at);
+                if self.lock != Some((o, at)) {
+                    continue;
+                }
+            }
             let mut uw_ok = true;
-            if uw_errors(code, &self.soft_at(o, at, uw_len), 0) > UW_ERRORS {
+            if uw_errors(uw, &self.soft_at(o, at, uw_len), 0) > Self::allowed(uw) {
                 match self.repair(code, at) {
                     None => break, // wait for the next UW to tell
                     Some(Some((o2, a2))) => {
@@ -1263,6 +1598,184 @@ pub(crate) mod tests {
         }
         assert_eq!(rx.stats.structure.as_deref(), Some(st.describe().as_str()));
         rx.stats
+    }
+
+    #[test]
+    fn reads_a_uw_as_hex_or_bits() {
+        assert_eq!(
+            parse_uw("F50B8"),
+            Ok(Uw {
+                bits: 0xF_50B8,
+                len: 20
+            })
+        );
+        assert_eq!(
+            parse_uw("0xf8dd 4258"),
+            Ok(Uw {
+                bits: 0xF8DD_4258,
+                len: 32
+            })
+        );
+        assert_eq!(
+            parse_uw("0b1011_0011_1"),
+            Ok(Uw {
+                bits: 0b1_0110_0111,
+                len: 9
+            })
+        );
+        assert_eq!(
+            parse_uw("10110011"),
+            Ok(Uw {
+                bits: 0b1011_0011,
+                len: 8
+            })
+        );
+        assert!(parse_uw("F5A").is_ok());
+        assert!(parse_uw("F").is_err(), "too short");
+        assert!(parse_uw("123456789").is_err(), "too long");
+        assert!(parse_uw("XYZ123").is_err());
+        assert_eq!(
+            Uw {
+                bits: 0xF_50B8,
+                len: 20
+            }
+            .describe(),
+            "0xF50B8 (20 bits)"
+        );
+        assert_eq!(
+            Uw {
+                bits: 0b101,
+                len: 9
+            }
+            .describe(),
+            "000000101 (9 bits)"
+        );
+    }
+
+    /// `n` frames of the test structure with `uw` in place of the
+    /// standard UW (the block as sent), and the data sent.
+    fn frames_with_uw(uw: Uw, n: usize, seed: u64) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let tx = TpcTx::new(Structure::TEST);
+        let mut next = rng(seed);
+        let mut bits = Vec::new();
+        let mut sent = Vec::new();
+        for _ in 0..n {
+            let d: Vec<u8> = (0..DATA).map(|_| (next() & 1) as u8).collect();
+            let mut f = Vec::new();
+            tx.frame(&d, &mut f);
+            bits.extend((0..uw.len).map(|i| ((uw.bits >> (uw.len - 1 - i)) & 1) as u8));
+            bits.extend_from_slice(&f[UW_LEN..]);
+            sent.push(d);
+        }
+        (bits, sent)
+    }
+
+    /// Received frames from the second sent on: how many came out right.
+    fn right(out: &[Vec<u8>], sent: &[Vec<u8>]) -> usize {
+        // The first whole frame received is the second sent (`on_air`
+        // starts mid-frame).
+        out.iter().zip(&sent[1..]).filter(|(a, b)| a == b).count()
+    }
+
+    /// A UW the user sets, other than the standard one: 20 bits, and 24
+    /// (the frame then 4 bits longer), under a turn and a mirror image.
+    #[test]
+    fn decodes_with_a_uw_the_user_sets() {
+        for uw in [
+            Uw {
+                bits: 0xA_3C5E,
+                len: 20,
+            },
+            Uw {
+                bits: 0x9D_2E61,
+                len: 24,
+            },
+        ] {
+            let (bits, sent) = frames_with_uw(uw, 16, 3);
+            let sym = on_air(&bits, Modulation::Qpsk, 9.0, Iq::new(0.0, 1.0), true);
+            // Not found with the standard UW…
+            let mut rx = TpcRx::new(Modulation::Qpsk);
+            let mut out = Vec::new();
+            for c in sym.chunks(1000) {
+                rx.push(c, &mut out);
+            }
+            assert!(out.is_empty(), "{:?}", rx.stats);
+            // …but with the user's.
+            let mut rx = TpcRx::new(Modulation::Qpsk);
+            rx.set_uw(uw);
+            let mut out = Vec::new();
+            for c in sym.chunks(1000) {
+                rx.push(c, &mut out);
+            }
+            assert!(
+                right(&out, &sent) >= 12,
+                "{} frames: {:?}",
+                out.len(),
+                rx.stats
+            );
+            assert_eq!(rx.frame_bits(), BLOCK + uw.len);
+        }
+    }
+
+    /// A UW nobody said: found blind, by folding at the frame length,
+    /// under each orientation in turn until the frames decode.
+    #[test]
+    fn finds_an_unknown_uw_blind() {
+        let uw = Uw {
+            bits: 0x6_E1D3,
+            len: 20,
+        };
+        for (turn, conj) in [(Iq::new(1.0, 0.0), false), (Iq::new(-1.0, 0.0), true)] {
+            let (bits, sent) = frames_with_uw(uw, 240, 11);
+            let sym = on_air(&bits, Modulation::Qpsk, 9.0, turn, conj);
+            let mut rx = TpcRx::new(Modulation::Qpsk);
+            rx.set_blind_search(true);
+            let mut out = Vec::new();
+            for c in sym.chunks(1000) {
+                rx.push(c, &mut out);
+            }
+            let s = &rx.stats;
+            assert!(
+                s.uw.as_deref().is_some_and(|u| u.ends_with("found blind")),
+                "{s:?}"
+            );
+            assert_eq!(s.code, Some(Code::Tpc2964));
+            assert_eq!(
+                s.structure.as_deref(),
+                Some(Structure::TEST.describe().as_str())
+            );
+            // Frames come out once a candidate decodes; nearly all right.
+            let ok = out.iter().filter(|f| sent.iter().any(|d| d == *f)).count();
+            assert!(
+                ok >= 100 && ok + 2 >= out.len(),
+                "{ok} of {}: {s:?}",
+                out.len()
+            );
+        }
+        // Without the blind search, nothing.
+        let (bits, _) = frames_with_uw(uw, 40, 11);
+        let sym = on_air(&bits, Modulation::Qpsk, 9.0, Iq::new(1.0, 0.0), false);
+        let mut rx = TpcRx::new(Modulation::Qpsk);
+        let mut out = Vec::new();
+        for c in sym.chunks(1000) {
+            rx.push(c, &mut out);
+        }
+        assert!(out.is_empty() && rx.stats.uw.is_none(), "{:?}", rx.stats);
+    }
+
+    /// Data with nothing constant frame to frame: no blind UW.
+    #[test]
+    fn no_blind_uw_in_random_symbols() {
+        let mut next = rng(21);
+        let bits: Vec<u8> = (0..40 * FRAME).map(|_| (next() & 1) as u8).collect();
+        let sym = on_air(&bits, Modulation::Qpsk, 9.0, Iq::new(1.0, 0.0), false);
+        let mut rx = TpcRx::new(Modulation::Qpsk);
+        rx.set_blind_search(true);
+        let mut out = Vec::new();
+        for c in sym.chunks(1000) {
+            rx.push(c, &mut out);
+        }
+        assert!(out.is_empty() && rx.stats.uw.is_none(), "{:?}", rx.stats);
     }
 
     #[test]
