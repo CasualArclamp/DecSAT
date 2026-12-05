@@ -264,11 +264,11 @@ decsat decode --net tcp://127.0.0.1:1234 --rate 1024000 --decoder stdc --offset 
 SatDump also decodes these carriers. DecSAT's decoder was written because
 SatDump loses data in some places, which DecSAT does not:
 
-- SatDump changes bytes from 0x80 up into spaces, so about half of each
-  ITA2 or binary message is lost. It also cuts off the last character of
-  each message.
 - SatDump decides that a message is binary by looking for some control
-  characters. DecSAT classifies the bytes, as above.
+  characters, or a `$`. DecSAT classifies the bytes, as above.
+- In a message it takes for binary, SatDump changes bytes from 0x80 up
+  into spaces, so about half of each ITA2 or binary message is lost. In
+  text it shows a `$` as a space.
 - SatDump loses the messages that are open at the end of a stream.
 - One bad checksum ends SatDump's frame.
 - SatDump's times come from the clock of the PC.

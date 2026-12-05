@@ -664,8 +664,8 @@ as a bare label.
 2. **IA5 / 7-bit ASCII**, with bit 7 either zero or a parity bit. The
    parity (even or odd) is found per message and checked, and failures are
    counted. EGC text uses bit 7 for parity (notes of 2026-11-11). Unlike
-   SatDump, every printable character is kept: SatDump turns `$` and space
-   into spaces and cuts the last character of every message.
+   SatDump, every printable character is kept: SatDump shows `$` as a
+   space (and a `$` anywhere makes it take the message for binary).
 3. **ITA2** (5-bit Baudot, letters and figures shifts). Packed five bits
    to a character, **least significant bit first**, starting at bit 0 of
    byte 0. This was found on LES 112's messages that SatDump shows as
@@ -750,12 +750,15 @@ fixed header and the entropy test. What was found:
 
 From reading its source (2026-12-04), so that each has a test here:
 
-- Bytes ≥ 0x80 in the data path become spaces; in the IA5 path `$` and
-  space become spaces. About half of every binary or ITA2 message is lost
-  in its JSON.
-- The last character of every non-EGC message is cut off.
-- Messages are judged binary by searching for certain control characters.
-  The announced presentation code is never used.
+- Bytes ≥ 0x80 in the binary path become spaces; in the IA5 path `$`
+  becomes a space. About half of every binary or ITA2 message is lost in
+  its JSON.
+- Messages are judged binary by searching for certain control characters
+  or `$`. The announced presentation code is never used.
+- (Not a loss, corrected 2026-12-05: `message_to_string` erases the last
+  character of every non-EGC message, but `PacketMessageData` sizes its
+  data one byte longer than it copies, so what is erased is that zero.
+  Four messages decoded by both were byte-identical.)
 - Pending messages are lost at the end of a stream, and EGC messages that
   end without a closing packet are released only at the end.
 - One bad checksum ends the frame.
