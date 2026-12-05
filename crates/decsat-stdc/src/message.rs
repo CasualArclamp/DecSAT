@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::Serialize;
 
+use crate::content::{self, Classifier, Content, Hints};
 use crate::frame::FRAMES_PER_DAY;
 use crate::packet::{self, Check, Fields, Packet, Station};
 
@@ -213,6 +214,10 @@ pub struct Message {
     pub closed: Closed,
     /// Anything else worth saying ("last packet 60 bytes, announced 64").
     pub notes: Vec<String>,
+    /// What the bytes are, with the evidence ([`content`]): given when
+    /// the message closes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Content>,
 }
 
 impl Message {
@@ -221,9 +226,29 @@ impl Message {
         self.closed == Closed::Complete && self.missing.is_empty()
     }
 
-    /// The text, when the bytes read as IA5 (see [`packet::ia5_text`]).
+    /// The text, when the bytes are text: as classified, or (not yet
+    /// classified) when they read as IA5 ([`packet::ia5_text`]).
     pub fn text(&self) -> Option<String> {
-        packet::ia5_text(&self.bytes)
+        match &self.content {
+            Some(c) => c.text.clone(),
+            None => packet::ia5_text(&self.bytes),
+        }
+    }
+
+    /// What is known of it besides its bytes, for the classifier.
+    pub fn hints(&self) -> Hints {
+        match &self.origin {
+            Origin::Direct {
+                station, announced, ..
+            } => Hints {
+                station: Some(station.number()),
+                presentation: announced.as_ref().map(|a| a.presentation),
+            },
+            Origin::Egc { presentation, .. } => Hints {
+                station: None,
+                presentation: Some(*presentation),
+            },
+        }
     }
 
     /// One line in words.
@@ -287,8 +312,11 @@ impl Message {
         for n in &self.notes {
             s.push_str(&format!(" · {n}"));
         }
-        if let Some(t) = packet::preview(&self.bytes) {
-            s.push_str(&format!(": {t:?}"));
+        if let Some(c) = &self.content {
+            s.push_str(&format!(" · {}", c.label()));
+        }
+        if let Some(t) = self.text() {
+            s.push_str(&format!(": {:?}", packet::preview_text(&t)));
         }
         s
     }
@@ -339,6 +367,8 @@ pub struct Assembler {
     pub egc_repeats: u64,
     /// Packets left out for a bad checksum.
     pub bad_packets: u64,
+    /// Classifies each message as it closes, keeping the headers seen.
+    classifier: Classifier,
 }
 
 impl Assembler {
@@ -361,11 +391,35 @@ impl Assembler {
         for p in self.egc.values() {
             out.push(egc_message(p, Closed::EndOfStream));
         }
+        // Classified as they stand, the headers seen left as they are.
+        for m in &mut out {
+            m.content = Some(content::classify(&m.bytes, &m.hints()));
+        }
         out
+    }
+
+    /// Classify the messages closed since `from`.
+    fn classify(&mut self, out: &mut [Message], from: usize) {
+        for m in &mut out[from..] {
+            m.content = Some(self.classifier.classify(&m.bytes, &m.hints()));
+        }
     }
 
     /// Take a packet that came in frame `frame` at time `now` (frames).
     pub fn packet(
+        &mut self,
+        p: &Packet,
+        frame: Option<u16>,
+        now: f64,
+        ann: &Announcements,
+        out: &mut Vec<Message>,
+    ) {
+        let from = out.len();
+        self.take(p, frame, now, ann, out);
+        self.classify(out, from);
+    }
+
+    fn take(
         &mut self,
         p: &Packet,
         frame: Option<u16>,
@@ -512,6 +566,12 @@ impl Assembler {
     /// direct messages whose Announcement has since been heard and whose
     /// packets are all in.
     pub fn tick(&mut self, now: f64, ann: &Announcements, out: &mut Vec<Message>) {
+        let from = out.len();
+        self.tick_in(now, ann, out);
+        self.classify(out, from);
+    }
+
+    fn tick_in(&mut self, now: f64, ann: &Announcements, out: &mut Vec<Message>) {
         self.now = now;
         let keys: Vec<(u16, u8)> = self.direct.keys().copied().collect();
         for k in keys {
@@ -542,6 +602,12 @@ impl Assembler {
 
     /// The stream ended: give back every message still open.
     pub fn finish(&mut self, ann: &Announcements, out: &mut Vec<Message>) {
+        let from = out.len();
+        self.finish_in(ann, out);
+        self.classify(out, from);
+    }
+
+    fn finish_in(&mut self, ann: &Announcements, out: &mut Vec<Message>) {
         for (_, p) in std::mem::take(&mut self.direct) {
             out.push(direct_message(&p, ann, Closed::EndOfStream));
         }
@@ -595,6 +661,7 @@ fn direct_message(p: &Pending, ann: &Announcements, closed: Closed) -> Message {
         duplicates: p.duplicates,
         closed,
         notes,
+        content: None,
     }
 }
 
@@ -633,6 +700,7 @@ fn egc_message(e: &PendingEgc, closed: Closed) -> Message {
             closed
         },
         notes,
+        content: None,
     }
 }
 

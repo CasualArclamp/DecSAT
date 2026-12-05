@@ -940,6 +940,7 @@ name = "decsat-stdc"
 version = "1.19.0"
 dependencies = [
  "decsat-modem",
+ "flate2",
  "serde",
 ]
 

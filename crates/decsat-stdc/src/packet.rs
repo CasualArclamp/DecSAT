@@ -916,7 +916,12 @@ pub fn ia5_text(data: &[u8]) -> Option<String> {
 /// The start of a packet's text ([`ia5_text`]) on one line: white space
 /// run together, at most [`PREVIEW_CHARS`] characters.
 pub fn preview(data: &[u8]) -> Option<String> {
-    let text = ia5_text(data)?;
+    Some(preview_text(&ia5_text(data)?))
+}
+
+/// The start of a text on one line: white space run together, at most
+/// [`PREVIEW_CHARS`] characters.
+pub fn preview_text(text: &str) -> String {
     let mut t = String::new();
     for word in text.split_whitespace() {
         if !t.is_empty() {
@@ -929,7 +934,7 @@ pub fn preview(data: &[u8]) -> Option<String> {
             break;
         }
     }
-    Some(t)
+    t
 }
 
 /// Bytes as IA5 (7 bits; bit 7 dropped), control characters as `.`.

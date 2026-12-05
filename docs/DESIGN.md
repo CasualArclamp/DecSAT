@@ -698,6 +698,54 @@ Every step has unit tests on bytes from our captures, and a test set of
 messages with a known answer (text from SatDump where SatDump did not lose
 anything, the hand decode of the ITA2 messages).
 
+**Built 2026-12-05** (`crates/decsat-stdc/src/content.rs`). Each message
+is classified as it closes, by its VFO's `Assembler`, and carries a
+`content` in its record: the kind, high, medium or low confidence, the
+evidence in words, and the text when it is text. Its line ends with the
+label ("ITA2 text", "IA5 text, odd parity", "high entropy, likely
+encrypted or compressed (16-byte body, fixed header 45 30 10 00)"). The
+order: a file signature (gzip and zlib only when they inflate; what they
+inflate to classified in turn), IA5, UTF-8, ISO 8859-1, ITA2, then a
+fixed header and the entropy test. What was found:
+
+- **ITA2 bit order, settled.** On SatDump's copy of an LES 112 "H0I"
+  message (bytes from 0x80 lost), only least significant bit first, each
+  character's bit 1 first, from bit 0 reads: "\r\nNL T R@B LES@ …
+  HERNEWS" — "NL BURUM LES", "WEATHERNEWS" with the lost bytes punched
+  out. The other three orders give nothing.
+- **LES 21 sends ITA2 too.** The 46 bytes on LES 21 (AOR-W) in the
+  78 kS/s recording of 2026-11-13, taken until now for random, read
+  "ASG 21 LES 10.10.107.21 13-NOV-2026 15:58:53 000000AAAAAA: MAIL": the
+  header LES 121 puts in IA5 ("ASG 21 LES … 5-DEC-2026 …"), found by the
+  header test as known plaintext. A message of 46 bytes, mostly a header
+  and numbers, does not pass the word test alone.
+- **The ITA2 test.** All 40 packings (bit order in the byte and in the
+  character, start bit 0–4, unshift on space or not) are decoded and
+  the one that reads most like text kept; it is ITA2 when it has six
+  words or more, four of them in a short list of common English and
+  report words and a quarter at least, a mean letter log-likelihood
+  (English against uniform) of 0.2 or more, and 8–35 % spaces, or an
+  LES header with a date. Calibrated on 3000 random messages at each of
+  seven lengths from 20 to 250 bytes: with the share of known words
+  alone one or two in 3000 of the short ones passed; with four known
+  words, none.
+- **IA5 parity per message.** The MPV tests are 7-bit; EGC and LES text
+  odd parity. A byte with the other parity is counted, not dropped
+  (3 % allowed); every printable character is kept, `$` and the last
+  one included.
+- **Likely encrypted.** Entropy against what random bytes of the same
+  length give (3.8 bits for 16 bytes, not 8), at 95 % or more, after a
+  header seen three times from one LES or known (`KNOWN_HEADERS` in `content.rs`:
+  LES 104's `45 30 10 00`). LES 104's message reads "high entropy,
+  likely encrypted or compressed (16-byte body, fixed header 45 30 10
+  00)", high confidence, with "a multiple of 16 bytes (a block cipher's
+  block)" among its evidence. Never more than "likely".
+- **Base64 inside text** (three lines or more) is decoded and classified,
+  as evidence of the text it is in.
+- **Not done:** the distress alert and position report formats (no
+  specification yet); the presentation codes are reported as evidence
+  only.
+
 ### What SatDump gets wrong (and we must not)
 
 From reading its source (2026-12-04), so that each has a test here:
@@ -951,7 +999,8 @@ each. Nothing else is named. What was found:
      for even then (with a plain BPSK lock, not one steered by the
      headers) and outranks it, and a DVB-S2 verdict at 1200 Bd from a
      look shorter than 6 s gets the 6 s look.
-6. The content classifier, with its test set.
+6. The content classifier, with its test set. **Done 2026-12-05** (see
+   *Content*).
 7. Manual page (`docs/manual/inmarsat.md`, including `decsat scan`),
    features table, STATUS.
 
