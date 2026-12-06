@@ -22,10 +22,11 @@ The decoder decodes:
     a 22-part beam map and two others, which the decoder shows raw.
 
 The card gives the network and the location area, the Eb/N0, the beam, the
-frame number, the blocks decoded and the messages seen. Hover on the last
-line to see the messages. The constellation shows the OQPSK carrier as four
-clusters. Traffic channels are encrypted (A5-GMR-2), and DecSAT does not
-touch them. DecSAT does not decode the 200 kHz full-rate carriers.
+frame number, the blocks decoded and the messages seen. Hold the pointer on
+the last line to see the messages. The constellation shows the OQPSK
+carrier as four clusters. Traffic channels are encrypted (A5-GMR-2), and
+DecSAT does not decode them. DecSAT does not decode the 200 kHz full-rate
+carriers.
 
 ```bash
 decsat decode gmr2_ch88.cf32 --decoder gmr2 --offset=980 --bandwidth 60000 --fast
@@ -47,7 +48,7 @@ application for these tasks:
 
 The decoder reads these channels:
 
-- **P channel** (ground to aircraft; 600 and 1200 bit/s A-BPSK, 10500 bit/s
+- **P channel** (ground to aircraft: 600 and 1200 bit/s A-BPSK, 10500 bit/s
   A-QPSK). The decoder shows the signalling units in words: log-on, channel
   and voice assignments, and call announcements with the kind of call. It
   shows ACARS messages. It shows other user data in hex.

@@ -25,18 +25,20 @@ file. The file contains raw IP and opens in Wireshark.
 as DecSAT decodes them. Wireshark starts a capture from its standard input
 (`-k -i -`). DecSAT writes a PCAP stream to that input. The RTP heuristic
 of Wireshark is on. Thus ED-137 streams show their PTT and squelch without
-the SIP that set them up. **⏹ Stop** stops the feed. The feed also stops
-when you close Wireshark. Wireshark keeps the packets that it has.
+the SIP that set them up.
+
+**⏹ Stop** stops the feed. The feed also stops when you close Wireshark.
+Wireshark keeps the packets that it has.
 
 Each decoder that carries IP has the two buttons. A TS decoder gets them
-when IP comes into view in the TS, by MPE. `decsat decode … --wireshark`
+when the TS contains IP, by MPE. `decsat decode … --wireshark`
 does the same. The GUI also does the same when you start it on a carrier:
 
 ```bash
 decsat-gui --hackrf 1748 --rate 4 --lo 10600 --amp --vfo-at -422000:300000 --decoder tpc --wireshark
 ```
 
-VFOs that you make with `--vfo-at` give a one-off run. DecSAT does not
+VFOs that you make with `--vfo-at` are for one run only. DecSAT does not
 restore your last session and does not write over it.
 
 Not all real links obey the standard. As
@@ -75,7 +77,7 @@ the hub sees them.
 ## Interactive networks (DVB-RCS) and return pools
 
 The outbound of a hub tells the terminals how to transmit. With DVB-RCS
-(EN 301 790; EN 301 545-2 for RCS2), a programme of signalling tables in
+(EN 301 790, or EN 301 545-2 for RCS2), a programme of signalling tables in
 the transport stream does this. On a multistream outbound, this programme
 is frequently a separate input stream: transport packets in a generic
 stream.
@@ -123,8 +125,8 @@ The lanes are the bins that burst on and off together. Where two bursts
 have no interval between them, DecSAT cuts them where the FFT across their
 guard time has a dip.
 
-When DecSAT has timed the burst plan of an outbound on the pool, the
-display changes:
+After DecSAT times the burst plan of an outbound on the pool, the display
+changes:
 
 - The columns are the bands that the bursts of the plan use.
 - Each box is a planned burst in the colour of its terminal.
@@ -136,9 +138,10 @@ table has the same period. The card then tells you that the pool operates
 on the clock of that outbound.
 
 On Eutelsat 172B, a Newtec hub has a 1.048 MS/s S2X ACM outbound (roll-off
-0.05). The outbound carries its signalling on ISI 0 at QPSK 1/3: an RCS
-map, the NCR and two private tables, one of them each 40.2 ms. It carries
-IP to its terminals on ISI 1. The 770 kHz pool adjacent to it contains:
+0.05). The outbound carries its signalling on ISI 0 at QPSK 1/3. The
+signalling is an RCS map, the NCR and two private tables, one of them each
+40.2 ms. The outbound carries IP to its terminals on ISI 1. The 770 kHz
+pool adjacent to the outbound contains:
 
 - a continuous carrier of ~190 kHz, whose width the hub changes at
   intervals of a few seconds
@@ -146,9 +149,9 @@ IP to its terminals on ISI 1. The 770 kHz pool adjacent to it contains:
   period of the private table.
 
 That table, D1h, is the **burst plan** of the hub. There is no public
-specification. The format was worked out from one minute of the outbound
-and the return, received together. The burst counts of the plan for each
-slot agree with the bursts of the return eight frames later.
+specification. The format comes from an analysis of one minute of the
+outbound and the return, received together. The burst counts of the plan
+for each slot agree with the bursts of the return eight frames later.
 
 Each section is one return frame. It contains a counter, the start of the
 frame on the clock of the NCR, and one record for each burst. A record
@@ -245,9 +248,13 @@ these outputs:
 **🔍 TS analyser** opens a window in the style of the EBSPro
 analyser. It shows:
 
-- each PID with its type (PAT, PMT, H.264 video, AC-3 audio, ECM/EMM with
-  the CA system, unlisted PES…), its service, its bitrate and share, its
-  continuity and error counts, its scrambling and its PCR
+- each PID, with:
+  - its type (PAT, PMT, H.264 video, AC-3 audio, ECM/EMM with the CA
+    system, unlisted PES…)
+  - its service
+  - its bitrate and share
+  - its continuity and error counts
+  - its scrambling and its PCR
 - the service tree, with the programme that is on now and the subsequent
   programme (EIT)
 - the transponders of the network (NIT)
@@ -256,8 +263,8 @@ analyser. It shows:
 The two network outputs start on 127.0.0.1, which is this computer only.
 To get access from the network, use 0.0.0.0 (TCP) or the address of a
 different host (UDP). More than one player can connect to the TCP server
-at the same time. A player that stops reading loses data. It does not
-delay the receiver.
+at the same time. A player that does not continue to read loses data. It
+does not delay the receiver.
 
 **BISS.** Contribution feeds use BISS scrambling. On such a stream, the
 PIDs show *scrambled* and the services show 🔒. Type the key in one of
@@ -268,8 +275,8 @@ these places:
 
 Type the 12 hex digits (DecSAT adds the checksum bytes) or all 16 digits.
 DecSAT does a check of the key against the stream. Each PES packet must
-start with `00 00 01` after it is descrambled. The row then shows *the key
-fits* or *not this stream's key*.
+start with `00 00 01` after DecSAT descrambles it. The row then shows *the
+key fits* or *not this stream's key*.
 
 When a key is in, these outputs all get the clear stream: the analyser,
 the `.ts` recording, UDP, HTTP and the players. DecSAT keeps a correct key
@@ -281,6 +288,7 @@ DecSAT does BISS mode 1 only. A BISS-E key that is already decrypted, in
 its 16-digit form, is also satisfactory. The descrambler is DVB-CSA. It
 is bit-exact against that of VLC in the two directions. Its speed is
 sufficient for a full multiplex (~140 Mbit/s on one core).
+
 `decsat biss KEY in.ts out.ts` descrambles a recording. `--scramble` makes
 a scrambled test stream.
 
@@ -343,9 +351,12 @@ The list is in the sequence of the addresses.
 
 DecSAT describes streams without an announcement from their own packets:
 
-- RFC 3640 AAC: by its RTP clock rate (from RTCP sender reports, or timed
-  against the signal), by the clock ticks of one access unit (1024:
-  AAC-LC; 2048: HE-AAC), and by its first element (mono or stereo).
+- RFC 3640 AAC:
+  - by its RTP clock rate (from RTCP sender reports, or timed against the
+    signal)
+  - by the clock ticks of one access unit (1024 for AAC-LC, 2048 for
+    HE-AAC)
+  - by its first element (mono or stereo).
 - Opus: by packets that parse as Opus.
 
 DecSAT first assembles IPv4 fragments again. A multiplex that puts some
@@ -353,16 +364,23 @@ AUs into a 2.3 kB RTP packet sends each packet as two fragments.
 `<nowplaying>` messages (title, artist, station) are in the list below
 **Now playing**.
 
-- **▶ Play** decodes the stream in DecSAT. The codecs are MPEG audio
-  layers I–III, AAC-LC and HE-AAC v1/v2 with SBR and PS (libxaac; from
-  ADTS, LATM/LOAS or RFC 3640), Opus (libopus) and PCM/G.711. There are
-  **⏸ Pause** (the sound comes back live), **⏹ Stop** and a level meter.
-  The volume slider and the 🔊 mute are at the top of the list. They apply
-  to all of the app, and DecSAT keeps their settings.
+- **▶ Play** decodes the stream in DecSAT. The codecs are:
+  - MPEG audio layers I–III
+  - AAC-LC and HE-AAC v1/v2 with SBR and PS (libxaac, from ADTS, LATM/LOAS
+    or RFC 3640)
+  - Opus (libopus)
+  - PCM/G.711.
+
+  There are **⏸ Pause** (the sound comes back live), **⏹ Stop** and a
+  level meter. The volume slider and the 🔊 mute are at the top of the
+  list. They apply to all of the app, and DecSAT keeps their settings.
 - **⏺ Record** saves the stream to the output folder as broadcast.
-  DecSAT does not encode it again. The files are `.mp2`/`.mp3`, `.aac`
-  (ADTS, for each AAC carriage, HE-AAC not changed), `.wav` for PCM, `.ts`
-  for TS in UDP, and `.opus` (Ogg) for Opus.
+  DecSAT does not encode it again. The files are:
+  - `.mp2`/`.mp3`
+  - `.aac` (ADTS, for each AAC carriage, HE-AAC not changed)
+  - `.wav` for PCM
+  - `.ts` for TS in UDP
+  - `.opus` (Ogg) for Opus.
 - **… → Open in VLC / PotPlayer**: DecSAT sends an RTP stream that has a
   description to a local port and gives the player an SDP file. The player
   then decodes HE-AAC, LATM and the other codecs itself. DecSAT supplies a

@@ -8,8 +8,8 @@ E1, EDMAC and others). The modem does not signal its scrambler.
 
 ## The search (default)
 
-DecSAT tries these descramblers on the first frames of data. Each one is
-tried with and without differential decoding:
+DecSAT tries these descramblers on the first frames of data. It tries each
+one with and without differential decoding:
 
 - None.
 - Self-synchronising (multiplicative): taps (2,3,9,12), (3,9,10,12),
@@ -19,8 +19,8 @@ tried with and without differential decoding:
 - The **phase search**: additive registers restarted at each frame, at any
   phase.
 
-The framers then check each result. The descrambler that frames the most
-data is kept. The side panel and `decsat decode` show it, for example
+The framers then check each result. DecSAT keeps the descrambler that frames
+the most data. The side panel and `decsat decode` show it, for example
 *"HDLC (FCS-16), additive (2,3,9,12)/475h Galois, restarted every frame"*.
 
 ### The phase search
@@ -63,9 +63,9 @@ FastLink and Viterbi decoders). In the CLI, use `--descrambler` with
 | `mult:TAPS` | Self-synchronising, for example `mult:18,23` |
 | `add:TAPS:INIT[:OPTION…]` | Additive, for example `add:12,9,3,2:0x475:reset=2223` |
 
-Write taps in any order, separated by commas. A tap 0 (the constant term of
-a polynomial) is ignored. Write the preset in hex (`0x475` or `475h`) or in
-decimal.
+Write taps in any order, with commas between them. DecSAT ignores a tap 0
+(the constant term of a polynomial). Write the preset in hex (`0x475` or
+`475h`) or in decimal.
 
 Additive options:
 
@@ -91,14 +91,14 @@ file before it finds the framing.
 The V.35 scrambler has a counter that stops a short period on the line.
 DecSAT uses the description in the Comtech SDR-54A manual (section 6.2).
 The counter clears when the bits 1 and 9 places back differ. At 31 the
-counter inverts one bit. The exact timing is not verified against the
-ITU-T text or a live carrier. Thus the search does not try it. Use
-`v35-guard` to try it.
+counter inverts one bit. No test compares the exact timing with the ITU-T
+text or a live carrier. Thus the search does not try it. Use `v35-guard`
+to try it.
 
 ## What is verified
 
 - Unit tests: round trips for each type, known vectors, and the
   phase search on scrambled HDLC data, idle and busy.
 - The (2,3,9,12)/475h wirings agree with the TPC 2964 code of DecSAT.
-- No recording of the carriers in issue #103 was available. The new
-  descramblers are not verified on a live 8PSK CDM-570L carrier.
+- No recording of the carriers in issue #103 was available. No test
+  verifies the new descramblers on a live 8PSK CDM-570L carrier.

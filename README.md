@@ -32,9 +32,9 @@ identified each carrier without help.*
 | **SCPC modems**: Intelsat TPC 2964, Comtech TPC 7/8, Comtech CDM-570L and CDM-600L, Paradise Q-Flex FastLink, K = 7 Viterbi (IESS-308/309) | IP, MPEG-TS, E1, voice (G.711, G.728), apt-X programme audio |
 | **Radar feeds** (IBM bisync, ASTERIX 034, 048 and 021) and **ED-137** radio | A track table, a radar scope with a map, the radio voice |
 | **DVB-CID** carrier ID | The modulator ID, position, telephone number and text |
-| **TDMA bursts**, the Intelsat 19 DAMA outbound | The burst layout, slots, frames and terminals; the call signalling |
-| **Satellite beacons** | Frequency, drift and C/N0; telemetry frames (IRIG 106, CCSDS) |
-| **Inmarsat** Classic Aero and GMR-2+ (IsatPhone) | ACARS, ADS-C and voice; sync and System Information |
+| **TDMA bursts**, the Intelsat 19 DAMA outbound | The burst layout, slots, frames and terminals. The call signalling |
+| **Satellite beacons** | Frequency, drift and C/N0. Telemetry frames (IRIG 106, CCSDS) |
+| **Inmarsat** Classic Aero and GMR-2+ (IsatPhone) | ACARS, ADS-C and voice. Sync and System Information |
 | **QO-100 PSK beacon**, Barker-11 spread BPSK, NovelSat NS4 (eight QPSK modes) | Frames, text and BBFRAMEs |
 | **Other PSK, APSK and QAM carriers** | A symbol file and a text search |
 
@@ -108,7 +108,7 @@ the decoder in the side bar.
 | [Inmarsat](docs/manual/inmarsat.md) | GMR-2+ and Classic Aero |
 | [Transmit](docs/manual/transmit.md) | The transmit panel and the `decsat-tx` application |
 | [Command line](docs/manual/cli.md) | Examples of `decsat` commands |
-| [Radios](docs/manual/radios.md) | HackRF One, Fobos SDR, Airspy, Pluto |
+| [Radios](docs/manual/radios.md) | HackRF One, Fobos SDR, Airspy, Pluto, the SDR++ server |
 | [Features](docs/manual/features.md) | The full feature list with the test status |
 | Signal gallery ([file](docs/signal-gallery.html), [view](https://htmlpreview.github.io/?https://github.com/CasualArclamp/DecSAT/blob/main/docs/signal-gallery.html)) | How each signal type looks on the waterfall and in the constellation |
 | RCS field guide ([file](docs/rcs-field-guide.html), [view](https://htmlpreview.github.io/?https://github.com/CasualArclamp/DecSAT/blob/main/docs/rcs-field-guide.html)) | How to identify satellite return links |
@@ -143,16 +143,17 @@ DecSAT decodes them only from IQ recordings.
 
 ## Credits
 
-Written from ETSI **EN 302 307-1** (DVB-S2) and **EN 302 307-2** (DVB-S2X), with
-algorithms studied from and credited to:
+The author wrote DecSAT from ETSI **EN 302 307-1** (DVB-S2) and
+**EN 302 307-2** (DVB-S2X). The author studied algorithms from these
+projects and gives them the credit:
 
 - [gr-dvbs2rx](https://github.com/igorauad/gr-dvbs2rx) (GPL-3) — PL framing,
   frame sync, LDPC/BCH
 - [leansdr / leandvb](https://github.com/pabr/leansdr) (GPL-3) — constellations
 - [gr-dtv](https://github.com/gnuradio/gnuradio) (GPL-3) — modulator reference
 - [dontlookup](https://github.com/ucsdsysnet/dontlookup) (MIT) — GSE/IP
-  de-encapsulation, including the proprietary header-length and split
-  fragment-ID variants found on real carriers
+  de-encapsulation, with the proprietary header-length and split
+  fragment-ID variants that real carriers use
 - [FFmpeg](https://ffmpeg.org) libavcodec's aptX decoder (© 2017 Aurelien
   Jacobs, LGPL-2.1-or-later) — the apt-X and aptX HD tables, ADPCM and QMF,
   ported to Rust and bit-exact against it
@@ -162,22 +163,27 @@ algorithms studied from and credited to:
   descrambling, checked bit-exact against VLC
 - DecDRM — the waterfall's GPU ring texture
 - [libiio](https://github.com/analogdevicesinc/libiio) v0.25/0.26 (Analog
-  Devices, LGPL-2.1) — the IIOD protocol and context XML the Pluto driver
-  speaks, re-implemented in Rust; F5OEO's Tezuka firmware and
-  SoapyPlutoPAPR — the 8-bit IQ mode and how to detect it
+  Devices, LGPL-2.1) — the IIOD protocol and the context XML that the Pluto
+  driver uses, in a new Rust implementation
+- The Tezuka firmware of F5OEO and SoapyPlutoPAPR — the 8-bit IQ mode and
+  how to detect it
 - [VK2SWL DVB-S/S2 Multicast Audio Receiver](https://github.com/VK2SWL/DVB-S-S2-Multicast-Audio-Receiver)
   — the idea for the multicast audio function
 - [DecAero](https://github.com/CasualArclamp/DecAero) — the Inmarsat Aero
   receiver
 
 The in-app TV player runs [FFmpeg](https://ffmpeg.org) as a separate
-program, when it is installed; DecSAT does not include it.
+program, if FFmpeg is installed. DecSAT does not include FFmpeg.
 
-The radar scope draws OpenStreetMap's tiles (© OpenStreetMap contributors,
-ODbL; credited on the map), OurAirports' airport and runway data (public
-domain) and, when you switch it on, aircraft from adsb.lol (ODbL). ASTERIX
-is read from EUROCONTROL's category specifications, the Mode S registers
-from ICAO Doc 9871.
+The radar scope draws these items:
+
+- The tiles of OpenStreetMap (© OpenStreetMap contributors, ODbL). The map
+  shows the credit.
+- The airport and runway data of OurAirports (public domain).
+- Aircraft from adsb.lol (ODbL), when you set this function to on.
+
+The ASTERIX decoder follows the category specifications of EUROCONTROL. The
+Mode S registers follow ICAO Doc 9871.
 
 ## Licence
 

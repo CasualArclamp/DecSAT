@@ -22,9 +22,10 @@ menu bar.
 - **Carrier:** any DVB-S2 MODCOD (normal or short frames) or S2X data
   MODCOD, pilots, roll-off 0.35–0.05, symbol rate, PL gold code. The panel
   shows the TS rate that the channel carries, the bandwidth and the sample
-  rate (4 samples a symbol where it fits, 2–20 MS/s).
+  rate. The sample rate is 4 samples a symbol where it fits, in the range
+  2–20 MS/s.
 - **Output:** the HackRF at a frequency, or an IQ file (`.cs8`, `.cs16`,
-  `.cf32`) written in real time.
+  `.cf32`) that DecSAT writes in real time.
 
 **The HackRF transmits only when you tick Armed and push Transmit.**
 
@@ -70,8 +71,8 @@ The program must have `ffmpeg` (on the PATH, adjacent to the exe, or
   - If not, it uses the CPU (x264, x265, vvenc, SVT-AV1).
   - The picture size follows the rate (640×360 for H.265 at the 333 kS of
     QO-100).
-  - VVC is limited to 480×270, because vvenc uses approximately two cores
-    even at that size.
+  - The limit for VVC is 480×270, because vvenc uses approximately two
+    cores even at that size.
   - **AV1** goes as the AOM document "Carriage of AV1 in MPEG-2 TS"
     (v1.0.1) specifies. ffmpeg cannot do that mapping. Thus DecSAT writes
     it (`decsat_ts::av1`), and the player of DecSAT reads it back. Most
@@ -87,13 +88,13 @@ The program must have `ffmpeg` (on the PATH, adjacent to the exe, or
 
   The presets use QPSK 2/3 (1/2 for very narrow), roll-off 0.20, pilots on
   and normal frames. You enter the uplink (2401–2410 MHz), and the program
-  shows the downlink. The program flags a frequency or a rate that the
+  shows the downlink. The program marks a frequency or a rate that the
   bandplan does not permit. The PIDs are as BATC requests: PMT 4095, video
   256, audio 257. The service name is your call sign, which the program
   can also put on the picture. Each preset value cites its source in
   `crates/decsat-tx/src/qo100.rs`.
-- **CPU load** (Ryzen 7 4800H, RTX 3050, the webcam at approximately
-  640×360, the net preset; % of one core):
+- **CPU load** in % of one core (Ryzen 7 4800H, RTX 3050, the webcam at
+  approximately 640×360, the net preset):
   - ffmpeg with H.265 on NVENC: 15.
   - H.264 on NVENC: 10.
   - x264: 21.
@@ -101,11 +102,11 @@ The program must have `ffmpeg` (on the PATH, adjacent to the exe, or
   - SVT-AV1: 40.
   - MPEG-2: 3.
   - vvenc: 180.
-  - The app itself: approximately 10 (the modulator 8) while it draws.
+  - The program itself: approximately 10 (the modulator 8) while it draws.
 
 **The HackRF transmits only after you do these three steps: tick "I have
-read this", push ARM, and push TRANSMIT.** ARM is good for 60 s and for one
-transmission. It lapses when the window loses focus.
+read this", push ARM, and push TRANSMIT.** ARM stays on for 60 s and for
+one transmission. It also goes off when the window loses focus.
 
 - Each start is on the "Test only" output, with TX VGA 0 dB and the
   amplifier off. The program does not keep these settings.
@@ -113,12 +114,12 @@ transmission. It lapses when the window loses focus.
 - Stop (or Escape, or Space) sets the radio back to off. So does the
   closure of the window or of the program.
 - If a receive session holds the HackRF (the session of DecSAT, or that of
-  a different program), you must stop it first. The app tells you. It does
-  not touch other programs.
-- The app is for a cable and an attenuator, or for a dummy load, unless you
-  have a licence for the uplink of QO-100.
-- On the satellite, look before you transmit. Keep your signal 1 dB below
-  the beacon.
+  a different program), you must stop it first. The program tells you. It
+  does not stop other programs.
+- The program is for a cable and an attenuator, or for a dummy load, unless
+  you have a licence for the uplink of QO-100.
+- On the satellite, look at the channel before you transmit. Keep your
+  signal 1 dB below the beacon.
 
 Checks without a radio (these commands cannot get access to the radio):
 

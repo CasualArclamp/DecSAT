@@ -72,26 +72,26 @@ td a{ color:var(--accent) }
 
 <div class="wrap">
   <h1>DVB-RCS Field Guide</h1>
-  <p class="lede">The kinds of satellite return link a hub's terminals send on, each drawn the way DecSAT's Return pool shows it: the pool's waterfall, one carrier over two frames, how a burst is laid out, and its constellation. The standard ones follow EN 301 790 and EN 301 545-2. The two vendor returns are drawn from what DecSAT measured on Eutelsat 172B. Traffic and noise are simulated; the layouts and numbers are the spec's or the measurement's.</p>
+  <p class="lede">This guide shows the types of satellite return link that the terminals of a hub use. The page draws each type as the Return pool of DecSAT shows it. The four panels are the waterfall of the pool, one carrier during two frames, the layout of a burst and the constellation of the burst. The standard types obey EN 301 790 and EN 301 545-2. The two vendor types come from the measurements that DecSAT made on Eutelsat 172B. The page simulates the traffic and the noise. The layouts and the numbers come from the specification or from the measurement.</p>
   <div class="assume">
     <span>waterfall <b>frequency across the pool, newest row on top</b></span>
     <span>colours <b>blue the payload · amber the known symbols · grey the guard</b></span>
-    <span>chips <b>what DecSAT does with it today</b></span>
-    <span>display <b>live at 60 fps <span class="anim">· slowed so slots show</span></b></span>
+    <span>chips <b>what DecSAT does with the signal at this time</b></span>
+    <span>display <b>live at 60 fps <span class="anim">· slow, to show the slots</span></b></span>
   </div>
 
   <section class="key" aria-labelledby="key-h">
-    <h2 id="key-h">Which one is it? Look at the outbound first</h2>
-    <p>A return link is hard to name from its bursts alone. The hub's forward link names it: open the outbound's VFO and see what signalling it carries.</p>
+    <h2 id="key-h">Which type is it? First, look at the outbound</h2>
+    <p>It is hard to identify a return link from only its bursts. The outbound (the forward link of the hub) identifies the return link. Open the VFO of the outbound. Find the signalling that the outbound carries.</p>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>On the outbound</th><th>Where DecSAT shows it</th><th>The return is</th></tr></thead>
+        <thead><tr><th>On the outbound</th><th>Where DecSAT shows it</th><th>The return link is</th></tr></thead>
         <tbody>
-          <tr><td>TS with a PMT listing PIDs under an RCS content descriptor (A7h), tables SCT A0h, FCT A1h, TCT A2h, TBTP A5h, NCR as the PCR</td><td>TS card → <i>Interactive network (DVB-RCS)</i></td><td><a href="#rcs1">DVB-RCS MF-TDMA</a></td></tr>
-          <tr><td>FCT2 ABh, BCT ACh, TBTP2 ADh: in TS sections, or in GSE PDUs of protocol type <code>0082h</code> (NCR in <code>0081h</code>)</td><td>RCS card or GSE card → <i>DVB-RCS2 return link</i></td><td><a href="#rcs2-lm">RCS2 linear bursts</a>, <a href="#rcs2-ra">random access</a>, <a href="#rcs2-cpm">CPM</a>, <a href="#rcs2-ss">spread</a> or <a href="#rcs2-cc">continuous</a>: the BCT's format class says which</td></tr>
-          <tr><td>The RCS PMT declares SCT/FCT/TCT/TBTP but none is sent; private tables D0h and D1h instead (D1h every 40.2 ms)</td><td>RCS card → <i>burst plan (D1h)</i></td><td><a href="#newtec">Newtec Mx-DMA</a></td></tr>
-          <tr><td>S2 GSE outbound, no RCS tables; non-IP PDUs of type <code>0001h</code> (a 46.08 MHz clock) and <code>0004h</code> (a plan per inroute every 125 ms)</td><td>GSE card → <i>Hub signalling (inroutes)</i></td><td><a href="#gse-hub">125 ms inroutes</a>, or <a href="#lone">a lone weak inroute</a></td></tr>
-          <tr><td>Nothing of the above, but a block beside the outbound that bursts</td><td>Return pool VFO: <i>N carriers · repeats every …</i></td><td>An unknown TDMA return: the pool finds the frame and the slot grid blind</td></tr>
+          <tr><td>A TS with a PMT that lists PIDs under an RCS content descriptor (A7h), the tables SCT A0h, FCT A1h, TCT A2h and TBTP A5h, and the NCR as the PCR</td><td>TS card → <i>Interactive network (DVB-RCS)</i></td><td><a href="#rcs1">DVB-RCS MF-TDMA</a></td></tr>
+          <tr><td>FCT2 ABh, BCT ACh and TBTP2 ADh in TS sections, or in GSE PDUs of protocol type <code>0082h</code> (the NCR is in <code>0081h</code>)</td><td>RCS card or GSE card → <i>DVB-RCS2 return link</i></td><td><a href="#rcs2-lm">RCS2 linear bursts</a>, <a href="#rcs2-ra">random access</a>, <a href="#rcs2-cpm">CPM</a>, <a href="#rcs2-ss">spread</a> or <a href="#rcs2-cc">continuous</a>. The format class in the BCT identifies the type.</td></tr>
+          <tr><td>The RCS PMT declares SCT/FCT/TCT/TBTP, but the hub sends none of them. Instead, the hub sends the private tables D0h and D1h (D1h each 40.2 ms).</td><td>RCS card → <i>burst plan (D1h)</i></td><td><a href="#newtec">Newtec Mx-DMA</a></td></tr>
+          <tr><td>An S2 GSE outbound with no RCS tables. The outbound has non-IP PDUs of type <code>0001h</code> (a 46.08 MHz clock) and <code>0004h</code> (one plan for each inroute each 125 ms).</td><td>GSE card → <i>Hub signalling (inroutes)</i></td><td><a href="#gse-hub">125 ms inroutes</a>, or <a href="#lone">one weak inroute</a></td></tr>
+          <tr><td>None of the above, but a block adjacent to the outbound has bursts</td><td>Return pool VFO: <i>N carriers · repeats every …</i></td><td>An unknown TDMA return link. The pool finds the frame and the slot grid without the signalling.</td></tr>
         </tbody>
       </table>
     </div>
@@ -99,7 +99,7 @@ td a{ color:var(--accent) }
 
   <div id="cases"></div>
 
-  <p class="foot">How the panels are made: each case is a model of its return (carriers, frame, slot grid, burst lengths, guard, the layout of known symbols, the constellation), and the waterfall, envelope and constellation are computed from it with noise. Load and terminal behaviour are made up; frame lengths, slot counts, symbol rates and layouts are from the spec (EN 301 790 V1.5.1, EN 301 545-2 V1.3.1, Table A-1) or from DecSAT's 172B recordings (docs/STATUS.md).</p>
+  <p class="foot">The page makes the panels as follows. Each case is a model of its return link. The model has the carriers, the frame, the slot grid, the burst lengths, the guard, the layout of the known symbols and the constellation. The page calculates the waterfall, the envelope and the constellation from the model and adds noise. The page simulates the load and the terminal behaviour. The frame lengths, the slot counts, the symbol rates and the layouts come from one of two sources. The sources are the specification (EN 301 790 V1.5.1, EN 301 545-2 V1.3.1, Table A-1) and the 172B recordings of DecSAT (docs/STATUS.md).</p>
 </div>
 
 <script>
@@ -114,29 +114,29 @@ function slotted(o){ return Object.assign({kind:"slotted", load:0.7, lens:[1], g
 const CASES = [
 { id:"rcs1", name:"DVB-RCS, MF-TDMA", sub:"EN 301 790 · the first standard",
   chips:[["warn","tables read · bursts not decoded"],["","QPSK · roll-off 0.35"],["","superframe → frames → timeslots"]],
-  text:`<p><b>What it is.</b> The original standard. The return is a few fixed carriers, cut in time into superframes, frames and timeslots (SCT, FCT, TCT). Every terminal is told its slots in the burst time plan (TBTP). Traffic bursts carry ATM cells or MPEG packets; CSC (logon), ACQ and SYNC bursts keep terminals in line. QPSK, roll-off 0.35, with either a concatenated Reed-Solomon + K = 7 convolutional code or an 8-state double-binary turbo code.</p>
-<p><b>What you see.</b> Equal carriers side by side with the 35 % roll-off's soft shoulders. The waterfall is a regular brick wall: every slot the same length, gaps at the same places on every carrier. The pool finds the grid quickly.</p>
-<p><b>In DecSAT.</b> The RCS card reads the RMT, SCT, FCT, TCT, TBTP, CMT and TIM and lists the superframes and timeslot types. The bursts themselves are not demodulated yet; none has been found on the air.</p>`,
+  text:`<p><b>What it is.</b> This is the first standard. The return link has a small number of fixed carriers. The standard divides time into superframes, frames and timeslots (SCT, FCT, TCT). The burst time plan (TBTP) gives each terminal its slots. Traffic bursts carry ATM cells or MPEG packets. CSC (logon), ACQ and SYNC bursts keep the terminals synchronised. The modulation is QPSK with a roll-off of 0.35. The code is a concatenated Reed-Solomon + K = 7 convolutional code or an 8-state double-binary turbo code.</p>
+<p><b>What you see.</b> The carriers are equal and adjacent. The 35 % roll-off gives each carrier edges with a slow slope. The waterfall shows a regular pattern of blocks. All slots have the same length. The gaps are at the same positions on all carriers. The pool finds the grid quickly.</p>
+<p><b>In DecSAT.</b> The RCS card reads the RMT, SCT, FCT, TCT, TBTP, CMT and TIM. The card lists the superframes and the timeslot types. DecSAT does not demodulate the bursts at this time. The project found no such burst in a live signal.</p>`,
   model: slotted({carriers:[[.16,.17],[.38,.17],[.62,.17],[.84,.17]], frame:26.67, slots:12, lens:[1,1,2], shape:0.65, load:0.75}),
   envSlots:true,
   layout:{ total:"TRF burst, 1 ATM cell · example lengths", segs:[["preamble",24,"k"],["payload: 53 B cell + code",212,"p"],["guard",8,"g"]] },
   con:{ mod:"qpsk", snr:16 } },
 
 { id:"rcs2-lm", name:"DVB-RCS2, linear-modulation bursts", sub:"EN 301 545-2 · TC-LM",
-  chips:[["warn","tables read · burst decoder being built"],["","QPSK / 8PSK / 16QAM · roll-off 0.2"],["","bandwidth-time units"]],
-  text:`<p><b>What it is.</b> The second standard. A frame is a grid of bandwidth-time units (BTU) on one or more unit carriers (FCT2). A transmission type (BCT) sets how many BTUs a burst takes, its modulation, its 16-state double-binary turbo code and its known symbols. The plan (TBTP2) walks the frame's timeslots naming who sends in each, and may change a slot's type frame by frame.</p>
-<p><b>What you see.</b> Unit carriers of one width, roll-off 0.2, so squarer than DVB-RCS. Bursts of different lengths share a carrier: a 1-BTU control burst next to a 3-BTU traffic burst. Inside a burst, a preamble, single pilot symbols at a fixed period, a postamble. The layout below is annex A's reference waveform 3: 27 + 26 + 27 known symbols around 456 of payload.</p>
-<p><b>In DecSAT.</b> FCT2, BCT and TBTP2 are read from TS or GSE, and each planned burst is placed on its uplink frequency and time. The burst receiver (turbo decoder, CRC) is being written.</p>`,
+  chips:[["warn","tables read · burst decoder in development"],["","QPSK / 8PSK / 16QAM · roll-off 0.2"],["","bandwidth-time units"]],
+  text:`<p><b>What it is.</b> This is the second standard. A frame is a grid of bandwidth-time units (BTU) on one or more unit carriers (FCT2). A transmission type (BCT) sets the number of BTUs in a burst, the modulation, the 16-state double-binary turbo code and the known symbols. The plan (TBTP2) lists the timeslots of the frame in sequence and names the terminal that sends in each timeslot. The plan can change the type of a slot from one frame to the next.</p>
+<p><b>What you see.</b> The unit carriers have one width and a roll-off of 0.2. Thus their spectrum is more square than that of DVB-RCS. Bursts of different lengths share a carrier. For example, a 1-BTU control burst is adjacent to a 3-BTU traffic burst. A burst has a preamble, single pilot symbols at a fixed period and a postamble. The layout below is reference waveform 3 of annex A. The waveform has 27 + 26 + 27 known symbols around 456 payload symbols.</p>
+<p><b>In DecSAT.</b> DecSAT reads FCT2, BCT and TBTP2 from TS or GSE. DecSAT puts each planned burst on its uplink frequency and time. The burst receiver (turbo decoder, CRC) is in development.</p>`,
   model: slotted({carriers:[[.2,.2],[.42,.2],[.64,.2],[.86,.2]], frame:45, slots:15, lens:[1,1,3,3,2], shape:0.85, load:0.8, guard:0.05}),
   envSlots:true,
-  layout:{ total:"reference waveform 3 · 536 symbols", segs:[["preamble 27",27,"k"],["456 payload, a pilot every 18",456,"p",18],["postamble 27",27,"k"]] },
+  layout:{ total:"reference waveform 3 · 536 symbols", segs:[["preamble 27",27,"k"],["456 payload, a pilot each 18",456,"p",18],["postamble 27",27,"k"]] },
   con:{ mod:"qpsk", snr:11 } },
 
 { id:"rcs2-ra", name:"DVB-RCS2, random access and logon", sub:"EN 301 545-2 · contention slots, CRDSA",
   chips:[["warn","counted, not decoded"],["","collisions expected"],["","replicas (CRDSA, optional)"]],
-  text:`<p><b>What it is.</b> Some timeslots belong to nobody: the TBTP2 gives them to a random-access channel (the top of the assignment-id range) or the FCT2 fixes them so. Terminals logging on, or with a little traffic, send there when they like. With CRDSA a terminal sends the same burst two or three times in one frame; the hub cancels the copies it decoded and recovers the bursts they hid.</p>
-<p><b>What you see.</b> A sparse, irregular pattern on the slots set aside, sometimes two bursts on top of each other: a brighter, smeared slot whose constellation is a blur. With replicas, the same burst turns up again a few slots away in the same frame.</p>
-<p><b>In DecSAT.</b> The RCS2 card counts random-access timeslots apart from dedicated ones. Collisions would fail their CRC.</p>`,
+  text:`<p><b>What it is.</b> Some timeslots belong to no terminal. The TBTP2 gives them to a random-access channel (the top of the assignment-id range), or the FCT2 sets them as random-access timeslots. Terminals that log on, or that have a small quantity of traffic, send there at any time. With CRDSA, a terminal sends the same burst two or three times in one frame. The hub cancels the copies that it decoded. Then the hub recovers the bursts that these copies hid.</p>
+<p><b>What you see.</b> The random-access slots show a sparse, irregular pattern. Sometimes two bursts are in the same slot. Such a slot is brighter and smeared, and its constellation shows no clear points. With replicas, the same burst shows again a small number of slots away in the same frame.</p>
+<p><b>In DecSAT.</b> The RCS2 card counts the random-access timeslots and the dedicated timeslots separately. A collision causes a CRC failure.</p>`,
   model: slotted({carriers:[[.25,.22],[.5,.22],[.75,.22]], frame:45, slots:15, lens:[1], shape:0.85, load:0.22, replicas:2, guard:0.05}),
   envSlots:true,
   layout:{ total:"logon burst · example lengths", segs:[["preamble",32,"k"],["logon payload",250,"p",25],["postamble",16,"k"]] },
@@ -144,29 +144,29 @@ const CASES = [
 
 { id:"rcs2-cpm", name:"DVB-RCS2, continuous-phase bursts", sub:"EN 301 545-2 · CC-CPM",
   chips:[["bad","not decoded"],["","constant envelope · M = 4, L = 2"],["","convolutional code"]],
-  text:`<p><b>What it is.</b> For small terminals with cheap, saturated amplifiers. Four-level continuous-phase modulation with a raised-cosine phase pulse two symbols long, a convolutional code of constraint length 3 or 4, a bit interleaver. Unique words are spread through the burst in segments.</p>
-<p><b>What you see.</b> The envelope is flat: no amplitude ripple inside a burst, only its ramps. The spectrum has a rounded top and no sharp roll-off edge. The constellation is a ring: the phase moves smoothly between points instead of jumping.</p>
-<p><b>In DecSAT.</b> Not supported. The BCT names the format class (2) and DecSAT shows the burst type, unread.</p>`,
+  text:`<p><b>What it is.</b> This type is for small terminals with low-cost, saturated amplifiers. It uses four-level continuous-phase modulation with a raised-cosine phase pulse that is two symbols long. It uses a convolutional code of constraint length 3 or 4 and a bit interleaver. The burst has unique words in segments along its length.</p>
+<p><b>What you see.</b> The envelope is flat. A burst has no amplitude ripple, only its ramps. The spectrum has a rounded top and no sharp roll-off edge. The constellation is a ring, because the phase moves smoothly between points and does not jump.</p>
+<p><b>In DecSAT.</b> DecSAT does not support this type. The BCT names the format class (2). DecSAT shows the burst type but does not read the burst.</p>`,
   model: slotted({carriers:[[.22,.15],[.42,.15],[.62,.15],[.82,.15]], frame:45, slots:12, lens:[1,2], shape:0.25, load:0.7, guard:0.06}),
   envSlots:true, flat:true,
-  layout:{ total:"UW segments among the data · example", segs:[["UW",32,"k"],["data",200,"p"],["UW",16,"k"],["data",200,"p"],["UW",16,"k"]] },
+  layout:{ total:"UW segments between the data · example", segs:[["UW",32,"k"],["data",200,"p"],["UW",16,"k"],["data",200,"p"],["UW",16,"k"]] },
   con:{ mod:"cpm", snr:18 } },
 
 { id:"rcs2-ss", name:"DVB-RCS2, spread-spectrum bursts", sub:"EN 301 545-2 · SS-TC-LM",
-  chips:[["bad","not decoded"],["","under the noise"],["","for small antennas"]],
-  text:`<p><b>What it is.</b> Linear-modulation bursts with each symbol repeated by a spreading factor and scrambled chip by chip, so a terminal with a small dish can send without its signal standing out in the neighbouring satellite's band. The BCT gives the spreading factor and the scrambling sequence.</p>
-<p><b>What you see.</b> Very little: a wide burst a few dB under the noise raises the floor of a large part of the pool for a moment. The constellation only appears after despreading.</p>
-<p><b>In DecSAT.</b> Not supported. A Return pool sees it, at most, as the floor lifting.</p>`,
+  chips:[["bad","not decoded"],["","below the noise"],["","for small antennas"]],
+  text:`<p><b>What it is.</b> These are linear-modulation bursts. The terminal repeats each symbol by a spreading factor and scrambles each chip. Thus a terminal with a small dish can send, and its signal is not prominent in the band of the adjacent satellite. The BCT gives the spreading factor and the scrambling sequence.</p>
+<p><b>What you see.</b> You see almost nothing. A wide burst a few dB below the noise increases the floor of a large part of the pool for a moment. The constellation shows only after the despreading.</p>
+<p><b>In DecSAT.</b> DecSAT does not support this type. At most, a Return pool sees a short increase of the floor.</p>`,
   model: { kind:"ss", carriers:[[.5,.7]], frame:45, slots:4, level:0.45 },
   envSlots:false,
-  layout:{ total:"every symbol spread over many chips · example", segs:[["preamble",16,"k"],["payload, spread",300,"p",30],["postamble",8,"k"]] },
+  layout:{ total:"each symbol spread across many chips · example", segs:[["preamble",16,"k"],["payload, spread",300,"p",30],["postamble",8,"k"]] },
   con:{ mod:"bpsk", snr:7 } },
 
 { id:"rcs2-cc", name:"DVB-RCS2, a continuous carrier", sub:"EN 301 545-2 · optional",
-  chips:[["warn","plan read · carrier not tried"],["","assigned by TBTP2 or TIM-U"]],
-  text:`<p><b>What it is.</b> A busy terminal can be given a whole carrier for a time and send continuously, like an SCPC return, while the others keep bursting. The TBTP2 (context 4) or the terminal's own TIM-U assigns it.</p>
-<p><b>What you see.</b> One carrier in the pool never switches off; the rest burst as usual. Annex A's continuous-carrier waveforms add known blocks at a fixed period.</p>
-<p><b>In DecSAT.</b> The RCS2 card shows the assignment context. Putting an SCPC VFO on the carrier has not been tried on one.</p>`,
+  chips:[["warn","plan read · carrier not tested"],["","assigned by TBTP2 or TIM-U"]],
+  text:`<p><b>What it is.</b> The hub can give a full carrier to a busy terminal for a time. The terminal then sends continuously, as an SCPC return link does. The other terminals continue to send bursts. The TBTP2 (context 4) or the TIM-U of the terminal assigns the carrier.</p>
+<p><b>What you see.</b> One carrier in the pool is always on. The other carriers send bursts as usual. The continuous-carrier waveforms of annex A add known blocks at a fixed period.</p>
+<p><b>In DecSAT.</b> The RCS2 card shows the assignment context. The project did not test an SCPC VFO on such a carrier.</p>`,
   model: slotted({carriers:[[.18,.18],[.4,.18],[.62,.18],[.84,.18]], frame:45, slots:15, lens:[1,3], shape:0.85, load:0.7, continuous:[2]}),
   envSlots:true, envCarrier:2,
   layout:{ total:"continuous: known blocks at a fixed period · example", segs:[["data",300,"p"],["known",32,"k"],["data",300,"p"],["known",32,"k"],["data",150,"p"]] },
@@ -174,32 +174,32 @@ const CASES = [
 
 { id:"newtec", name:"Newtec Mx-DMA", sub:"vendor · measured on 172B, 12529 MHz",
   chips:[["good","plan read · bursts demodulated"],["warn","FEC unknown"],["","16APSK 8+8 · roll-off 0.05"]],
-  text:`<p><b>What it is.</b> The hub's own scheme, signalled in private table D1h on the outbound's TS. A 40.200 ms frame of eight 5.000 ms slots. Each burst's code sets its symbol rate and how many slots it spans (1, 2, 4 or 8), so bursts of very different widths are packed edge to edge, about 1.066 × Rs + 5.7 kHz apart. Beside the block, continuous carriers whose width the hub changes every few seconds.</p>
-<p><b>What you see.</b> A block where every 5 ms the frequency packing changes, wide and narrow bursts side by side, roll-off so small the edges are nearly vertical. Most bursts are 16APSK 8+8 (rings 2.19 apart); a few 8PSK. Every terminal sends a sync burst about every 32 frames: 530 known symbols, then data.</p>
-<p><b>In DecSAT.</b> D1h is read and timed against the pool; each planned burst is cut out and demodulated with its terminal, code and level. The FEC is not known, so the payload is not read.</p>`,
+  text:`<p><b>What it is.</b> This is the vendor scheme of the hub. The hub signals it in the private table D1h on the TS of the outbound. A frame of 40.200 ms has eight slots of 5.000 ms. The code of each burst sets its symbol rate and the number of slots that it spans (1, 2, 4 or 8). Thus bursts with large differences in width are adjacent in frequency, about 1.066 × Rs + 5.7 kHz apart. Continuous carriers are adjacent to the block. The hub changes their width at intervals of a few seconds.</p>
+<p><b>What you see.</b> In this block, the frequency packing changes each 5 ms. Wide bursts and narrow bursts are adjacent. The roll-off is small enough to make the edges almost vertical. Most bursts are 16APSK 8+8 (rings 2.19 apart). A small number of bursts are 8PSK. Each terminal sends a sync burst about each 32 frames. The sync burst has 530 known symbols, then data.</p>
+<p><b>In DecSAT.</b> DecSAT reads D1h and aligns it in time with the pool. DecSAT cuts out each planned burst and demodulates it with its terminal, code and level. The FEC is not known, thus DecSAT does not read the payload.</p>`,
   model: { kind:"newtec", block:[.05,.62], conts:[[.66,.08],[.76,.12],[.9,.1]], frame:40.2, slot:5.0 },
   envSlots:false,
-  layout:{ total:"16APSK 8+8 traffic burst, as measured", segs:[["preamble 76",76,"k"],["127 data",127,"p"],["known 66",66,"k"],["data, 2 known every 14–21",400,"p",17]] },
+  layout:{ total:"16APSK 8+8 traffic burst, as measured", segs:[["preamble 76",76,"k"],["127 data",127,"p"],["known 66",66,"k"],["data, 2 known each 14–21",400,"p",17]] },
   con:{ mod:"apsk88", snr:17 } },
 
 { id:"gse-hub", name:"125 ms inroutes, GSE-signalled hub", sub:"vendor · measured on 172B, 12679 MHz",
-  chips:[["good","plans read · 8PSK bursts demodulated"],["","slots back to back"],["","3.1–3.3 ms silence a frame"]],
-  text:`<p><b>What it is.</b> A hub that sends its inroute table, burst configurations and a plan per inroute every 125 ms frame in GSE (types 0001h and 0004h). Each inroute is a carrier of its own, 666 kBd on 172B, with 113 or 129 slots a frame. A plan applies five frames after it arrives.</p>
-<p><b>What you see.</b> Four steady carriers that never seem to switch off: every slot holds a burst. Each falls silent for 3.1–3.3 ms at the end of every frame, the same moment on all of them. The bursts are 8PSK at roll-off 0.2: a 34-symbol preamble (with the terminal's 3-symbol tag inside), four known symbols every 30, a 14-symbol word 506 symbols in, a 16-symbol guard.</p>
-<p><b>In DecSAT.</b> The Return pool maps the inroutes on its spectrum, finds the frames from the silences, lines the plans up and demodulates each 8PSK burst with its terminal. Its payload coding is still unknown.</p>`,
+  chips:[["good","plans read · 8PSK bursts demodulated"],["","slots adjacent in time"],["","3.1–3.3 ms silence in each frame"]],
+  text:`<p><b>What it is.</b> This hub sends its inroute table, its burst configurations and one plan for each inroute in GSE (types 0001h and 0004h). The hub sends them in each 125 ms frame. Each inroute is a separate carrier, 666 kBd on 172B, with 113 or 129 slots in a frame. A plan applies five frames after it arrives.</p>
+<p><b>What you see.</b> Four steady carriers seem to be always on, because each slot holds a burst. Each carrier is silent for 3.1–3.3 ms at the end of each frame. The silence is at the same moment on all carriers. The bursts are 8PSK with a roll-off of 0.2. A burst has a 34-symbol preamble, which contains the 3-symbol tag of the terminal. The burst has four known symbols each 30 symbols. A 14-symbol word is 506 symbols after the start of the burst. The burst has a 16-symbol guard.</p>
+<p><b>In DecSAT.</b> The Return pool shows the positions of the inroutes on its spectrum. It finds the frames from the silences and aligns the plans with the frames. It demodulates each 8PSK burst with its terminal. The payload coding is not known at this time.</p>`,
   model: slotted({carriers:[[.13,.2],[.37,.2],[.61,.2],[.85,.2]], frame:125, slots:113, lens:[1], shape:0.85, load:1, guard:0.022, tail:3.2}),
   envSlots:true, envFrames:2,
-  layout:{ total:"one 717-symbol slot (inroute 2Eh)", segs:[["preamble 34",34,"k"],["data, 4 known every 30",472,"p",30],["word 14",14,"k"],["data",181,"p",30],["guard 16",16,"g"]] },
+  layout:{ total:"one 717-symbol slot (inroute 2Eh)", segs:[["preamble 34",34,"k"],["data, 4 known each 30",472,"p",30],["word 14",14,"k"],["data",181,"p",30],["guard 16",16,"g"]] },
   con:{ mod:"8psk", snr:15 } },
 
-{ id:"lone", name:"A lone weak inroute", sub:"vendor · BF9h, 12358.8 MHz, from a report",
-  chips:[["warn","frames found since PR 50"],["","not checked on the air"],["","6 dB over the noise"]],
-  text:`<p><b>What it is.</b> The same kind of hub with one inroute: BF9h, 832.661 kBd, 215 slots of 474 symbols, its carrier only 6 dB over the noise.</p>
-<p><b>What you see.</b> A single carrier on 98 % of the time. Its 3 ms silences at the frame ends are only about 6 dB deep, hard to see on the waterfall and easy to miss block by block.</p>
-<p><b>In DecSAT.</b> The Return pool stayed at "lining up: 1 frame starts found". It needed silences over 6 dB deep, 20 µs at a time. It now smooths over half a millisecond and takes 3 dB, and finds the frames on a copy of this carrier (PR 50). Nothing confirmed off air yet.</p>`,
+{ id:"lone", name:"One weak inroute", sub:"vendor · BF9h, 12358.8 MHz, from a report",
+  chips:[["warn","frames found since PR 50"],["","not tested on a live signal"],["","6 dB above the noise"]],
+  text:`<p><b>What it is.</b> This is the same type of hub with one inroute: BF9h, 832.661 kBd, 215 slots of 474 symbols. Its carrier is only 6 dB above the noise.</p>
+<p><b>What you see.</b> One carrier is on for 98 % of the time. Its 3 ms silences at the frame ends are only about 6 dB deep. They are hard to see on the waterfall. A search that examines one block at a time can easily miss them.</p>
+<p><b>In DecSAT.</b> The Return pool stayed at "lining up: 1 frame starts found". It needed silences more than 6 dB deep, measured in steps of 20 µs. It now smooths the power across half a millisecond and accepts 3 dB. It now finds the frames on a copy of this carrier (PR 50). There is no confirmation from a live signal at this time.</p>`,
   model: slotted({carriers:[[.5,.62]], frame:125, slots:215, lens:[1], shape:0.85, load:1, guard:0.02, tail:3.0, level:0.2}),
   envSlots:true, envFrames:2,
-  layout:{ total:"one 474-symbol slot · inner layout not yet read", segs:[["burst",458,"p"],["guard 16",16,"g"]] },
+  layout:{ total:"one 474-symbol slot · inner layout not read at this time", segs:[["burst",458,"p"],["guard 16",16,"g"]] },
   con:{ mod:"qpsk", snr:6 } },
 ];
 
@@ -360,7 +360,7 @@ for(const cs of CASES){
     <div class="chips">${cs.chips.map(([k,t])=>`<span class="chip${k?` v ${k}`:""}">${t}</span>`).join("")}</div>${cs.text}</div>
     <div class="scopes">
       <figure class="panel wf"><figcaption>pool waterfall · frequency → · time ↓</figcaption><canvas aria-label="Waterfall of ${cs.name}"></canvas></figure>
-      <figure class="panel env"><figcaption>one carrier's power · two frames</figcaption><canvas aria-label="Envelope"></canvas></figure>
+      <figure class="panel env"><figcaption>power of one carrier · two frames</figcaption><canvas aria-label="Envelope"></canvas></figure>
       <figure class="panel con"><figcaption>constellation</figcaption><canvas aria-label="Constellation"></canvas></figure>
       <figure class="panel layout"><figcaption>burst layout · ${cs.layout.total}</figcaption><canvas aria-label="Burst layout"></canvas></figure>
     </div>`;

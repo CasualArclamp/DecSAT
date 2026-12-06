@@ -114,8 +114,8 @@ give frames, the decoder also tries each of these conditions on them.
 The pointing tone is a tone with a pitch that follows the C/N0. The pitch
 changes each tenth of a second. The tone is 600 Hz at the level when you
 set it to on. The pitch goes up two semitones for each dB. Push
-**re-centre** to start again from 600 Hz. Thus you can peak the dish by
-ear.
+**re-centre** to start again from 600 Hz. Thus you can use the tone to
+point the dish for the maximum signal.
 
 **Where to look**
 
@@ -136,9 +136,8 @@ near.
 
 This window lists the Ku-band beacons of the full geostationary arc. The
 list has 274 satellites, and 238 of them have beacons. The research for
-110–180°E was done in October 2026. The research for the remaining part of
-the arc was done in November 2026. The list is
-`apps/decsat-gui/src/ku_beacons.csv`.
+110–180°E is from October 2026. The research for the other part of the arc
+is from November 2026. The list is `apps/decsat-gui/src/ku_beacons.csv`.
 
 The data come from these sources:
 
@@ -159,8 +158,9 @@ Type **My location** in the window. Examples are `-27.47, 153.03`,
 the satellites that are in these limits:
 
 - The elevation is a minimum of **min el** (10° by default).
-- The azimuth is a maximum of **max az ±** from south (75° by default; 90°
-  is off). South of the equator, the reference is north.
+- The azimuth is a maximum of **max az ±** from south (75° by default). A
+  value of 90° sets this limit to off. South of the equator, the reference
+  is north.
 
 The list gives the elevation and the azimuth of each satellite. **All
 beacons** then marks only those satellites. Thus DecSAT does not match a
@@ -225,7 +225,7 @@ Identify gives the name of a beacon. An example is *Satellite beacon —
 residual carrier, PCM/PSK/PM — subcarrier 48.000 kHz, 4800 bit/s
 bi-phase*. The survey and the scan give the beacon to this decoder.
 
-A VFO on only one sideband of a subcarrier sees BPSK bi-phase chips.
+A VFO on only one sideband of a subcarrier receives BPSK bi-phase chips.
 Identify tells you this. It does not report the chips as a code.
 
 ```bash

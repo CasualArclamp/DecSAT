@@ -110,8 +110,13 @@ cannot stream. Select it in **File ▸ 📡 Radio settings…** (or click the
 source at the right of the menu bar). Then push ▶ Start.
 
 All other functions operate as with the HackRF, on the same tuning and LNB
-LO: the waterfall, the VFOs, the pan past the edge to retune, the beacon
-list and Survey.
+LO:
+
+- The waterfall.
+- The VFOs.
+- The pan past the edge to retune.
+- The beacon list.
+- Survey.
 
 DecSAT uses the library of RigExpert, which it loads when you push Start.
 Thus the build needs nothing more. Put the 64-bit library adjacent to
@@ -127,13 +132,14 @@ Thus the build needs nothing more. Put the 64-bit library adjacent to
 
 Notes:
 
-- **Gains:** the RF LNA has four steps (0–3; 2 ≈ +16 dB, 3 ≈ +33 dB). The
+- **Gains:** the RF LNA has four steps (0–3: 2 ≈ +16 dB, 3 ≈ +33 dB). The
   IF VGA has 0–62 dB in 2 dB steps. The gains apply live. Behind an LNB,
   start with LNA 0–1. Then increase the VGA until the input meter is at
   approximately −30 to −20 dBFS.
 - **Rate:** DecSAT uses the rate of the board that is nearest to the
   selected rate. The rate is fixed while the radio operates (DecSAT does
-  not ask the firmware to change it mid-stream). Above ~20 MS/s the PC sets
+  not ask the firmware to change it during the stream). Above ~20 MS/s the
+  PC sets
   the limit, because the DDC of each VFO operates on the full rate.
 - **Clock:** an external 10 MHz on CLK IN, if you tick the box.
 - The library removes DC and balances I/Q. DecSAT scales its samples
@@ -174,8 +180,8 @@ or L-band, not for a transponder.
 A **HydraSDR RFOne** (2.5, 5 or 10 MS/s, R828D tuner) operates the same
 way, because it uses the USB protocol of the R2. Select it as **Airspy
 Mini / R2 / HydraSDR**, or use `--airspy` (alias `--hydrasdr`) on the
-command line. The radio panel names it from its firmware. It was tested
-live on an RFOne at 5 and 10 MS/s.
+command line. The radio panel names it from its firmware. A live test used
+an RFOne at 5 and 10 MS/s.
 
 ```
 decsat-gui --airspy 1450 --rate 6 --lo 10600 --vga 10    # --vga is the gain step here
@@ -193,11 +199,11 @@ protocol of the radio in pure Rust, over USB or the network. This is the
 protocol that libiio 0.26 uses, and all Pluto firmware supplies it.
 
 - **USB** (`usb`): on Windows, the IIO interface of the Pluto must have
-  the Pluto USB driver of ADI (WinUSB; the PlutoSDR-M2k driver package, or
+  the Pluto USB driver of ADI (WinUSB: the PlutoSDR-M2k driver package, or
   Zadig).
 - **Network** (`ip:ADDRESS`): the USB Ethernet of the Pluto at
   `ip:192.168.2.1`, or a **Pluto+ on Gigabit Ethernet** at its address.
-  The network is the way to the high rates. The USB 2.0 of a plain Pluto
+  Use the network for the high rates. The USB 2.0 of a plain Pluto
   has a limit near 6.8 MS/s of 16-bit IQ.
 - `auto` (the default) uses USB when a Pluto is connected. If not, it uses
   192.168.2.1.
@@ -209,15 +215,15 @@ unless you untick the 8-bit box (`--pluto-16bit` on the command line).
 
 The gain is manual (dB) or the slow-attack AGC of the AD9361.
 
-**Receive only:** each open powers the transmit LO down, and DecSAT never
-opens the transmit data path. The Pluto does not supply power to its
-antenna port. Supply an LNB from an inserter, and enter the LO of the LNB
-in the window (RF = tuner IF + LO).
+**Receive only:** DecSAT powers the transmit LO down each time that it
+opens the radio. DecSAT never opens the transmit data path. The Pluto does
+not supply power to its antenna port. Supply an LNB from an inserter. Enter
+the LO of the LNB in the window (RF = tuner IF + LO).
 
 Select **PlutoSDR / Pluto+ / LibreSDR** in the source menu. Its settings
 window shows the link, the firmware, 8- or 16-bit IQ and dropped blocks.
-It was tested against a simulated Pluto (a fake IIOD server, also over
-TCP). It is not yet tried on hardware.
+The tests used a simulated Pluto (a fake IIOD server, also over TCP).
+There is no test on hardware yet.
 
 ```
 decsat decode --pluto 1450 --rate 4e6 --pluto-gain 40 --decoder id --offset 200e3 --bandwidth 300e3
@@ -236,14 +242,15 @@ controls is a DecSAT radio, also across a network.
 - The server sends the menu of its radio: the source, the sample rate and
   the gains. DecSAT shows this menu in the settings window, and you set it
   there.
-- Most radios let you change the source and the sample rate only while the
-  radio is stopped. **Connect** opens the menu and keeps the radio stopped.
+- With most radios, you can change the source and the sample rate only
+  while the radio is stopped. **Connect** opens the menu and keeps the
+  radio stopped.
 - When the sample rate of the server changes, DecSAT starts again on the
   new rate.
 - The server serves one client at a time.
 
 Select **SDR++ server** in the source menu. Enter the address in the
-settings window (`HOST` or `HOST:PORT`; the default port is 5259). The main
+settings window (`HOST` or `HOST:PORT`). The default port is 5259. The main
 Start button connects, if necessary, and starts the radio.
 
 **Samples on the link.** The selections are int8, int16 (the default of
@@ -252,11 +259,11 @@ makes integers, so int8 keeps weak signals. An 8 MS/s span is 128 Mbit/s as
 int8 and 256 Mbit/s as int16. **Zstandard** compresses the link. It uses CPU
 at the two ends, and it gains little on noise.
 
-The server knows nothing about an LNB. Enter the LO of the LNB in the
+The server has no data about an LNB. Enter the LO of the LNB in the
 window (RF = tuner IF + LO).
 
-It was tested with SDR++ 1.3.2 on Windows on the same computer, with the
-Network source of SDR++ as its radio. It is not yet tried across a network
+The tests used SDR++ 1.3.2 on Windows on the same computer, with the
+Network source of SDR++ as its radio. There is no test yet across a network
 or with a radio that SDR++ controls directly.
 
 ```

@@ -82,18 +82,18 @@ button.small:hover, button.small:focus-visible { border-color: var(--accent); ou
 <body>
 <div class="wrap">
 <header class="bar">
-  <h1>DecSAT Signal Gallery <small>what each kind of carrier looks like, and what DecSAT does with it</small></h1>
+  <h1>DecSAT Signal Gallery <small>how each type of carrier looks, and what DecSAT does with it</small></h1>
   <div class="control">
     <label for="esn0">Es/N0</label>
     <input id="esn0" type="range" min="2" max="22" step="1" value="14">
     <output id="esn0v" for="esn0">14 dB</output>
   </div>
   <button class="small" id="pause" aria-pressed="false">⏸ Pause</button>
-  <span class="legend">panes: spectrum · waterfall (newest at the top) · constellation · power against time, all live</span>
+  <span class="legend">Panes: spectrum · waterfall (the newest row is at the top) · constellation · power against time. All panes are live.</span>
 </header>
 
 <nav class="index" id="index" aria-label="Signal types"></nav>
-<p class="lede">Every pane is drawn from a model of the signal, not a recording: the shapes are the ones the waterfall, the Identify constellation and the burst analyser show on the real carriers, with the numbers DecSAT measured on Horizons 3e and Intelsat 19. The panes run live, with signal time slowed so that a pane's window passes in about six seconds; the Es/N0 control sets the noise everywhere, and Pause freezes the lot. The one thing a pane cannot show is the bit-level fingerprint a decoder sees, so each card says what that is.</p>
+<p class="lede">The page draws each pane from a model of the signal, not from a recording. The shapes are those that the waterfall, the Identify constellation and the burst analyser show on the real carriers. The numbers are those that DecSAT measured on Horizons 3e and Intelsat 19. The panes run live, but signal time is slow. The window of a pane passes in about six seconds. The Es/N0 control sets the noise in all panes, and Pause stops all panes. A pane cannot show the bit-level fingerprint that a decoder sees, thus each card tells you what that fingerprint is.</p>
 
 <main id="cards"></main>
 </div>
@@ -108,189 +108,189 @@ button.small:hover, button.small:focus-visible { border-color: var(--accent); ou
 const SIGNALS = [
 {
   id: 'dvbs2', name: 'DVB-S2 / S2X, constant coding (CCM)', tag: 'standard · decodes',
-  where: 'Outbounds of VSAT networks, DATV, feeds: on Horizons 3e the 1.2 MS/s GSE outbound (QPSK 1/4, every BBFRAME good); on Intelsat 19 the 4.28 MS/s 8PSK 2/3 and 1.27 MS/s QPSK 3/4 carriers.',
+  where: 'The outbounds of VSAT networks, DATV and feeds use this standard. An example on Horizons 3e is the 1.2 MS/s GSE outbound (QPSK 1/4, every BBFRAME good). Examples on Intelsat 19 are the 4.28 MS/s 8PSK 2/3 and 1.27 MS/s QPSK 3/4 carriers.',
   span: 2.0e6,
   carriers: [{ f: 0, rs: 1.2e6, alpha: 0.2, lvl: 24, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['A flat top with gentle shoulders: roll-off 0.35, 0.25 or 0.20 (S2X adds 0.15, 0.10, 0.05).',
-         'The constellation is one clean ring set; the modulation does not change from frame to frame.',
-         'The fingerprint is the PLHEADER: 90 symbols of π/2-BPSK at the start of every frame, and the next header exactly where the PLS code says the frame ends.'],
-  decsat: ['Identify names it as a fact ("DVB-S2 CCM, QPSK 3/4 ×N, pilots") once headers confirm on their own grid.',
-           'A DVB-S2 → GSE/IP VFO gives IP (PCAP, Wireshark live), a → MPEG-TS VFO gives services and a stream for VLC.',
-           'A carrier with S2 frame sizes but headers off the grid is not this: see NovelSat.']
+  tell: ['The spectrum has a flat top and edges with a smooth slope. The roll-off is 0.35, 0.25 or 0.20 (S2X adds 0.15, 0.10 and 0.05).',
+         'The constellation is one clean set of rings. The modulation does not change from frame to frame.',
+         'The fingerprint is the PLHEADER, which is 90 symbols of π/2-BPSK at the start of each frame. The next header is exactly where the PLS code says that the frame ends.'],
+  decsat: ['Identify reports the standard as a fact ("DVB-S2 CCM, QPSK 3/4 ×N, pilots") after the headers agree with their own grid.',
+           'A DVB-S2 → GSE/IP VFO gives IP (PCAP, Wireshark live). A DVB-S2 → MPEG-TS VFO gives services and a stream for VLC.',
+           'A carrier that has S2 frame sizes but headers off the grid is not DVB-S2. Refer to the NovelSat card.']
 },
 {
   id: 'acm', name: 'DVB-S2X with adaptive coding (ACM)', tag: 'standard · decodes',
-  where: 'Hub outbounds that change MODCOD per remote: the 2.7 MS/s outbound on Horizons 3e (QPSK 1/4 and 1/3 short frames), the 1 MS/s ones mixing QPSK 1/4 with 32APSK 3/4.',
+  where: 'Hub outbounds that change the MODCOD for each remote use ACM. One example is the 2.7 MS/s outbound on Horizons 3e (QPSK 1/4 and 1/3 short frames). Other examples are the 1 MS/s outbounds that mix QPSK 1/4 with 32APSK 3/4.',
   span: 4.0e6,
   carriers: [{ f: 0, rs: 2.72e6, alpha: 0.2, lvl: 22, mod: 'acm' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk', '16apsk', '32apsk'], perFrame: true },
-  tell: ['Spectrum and envelope look exactly like CCM: the change is inside the frames.',
-         'The constellation changes ring set from frame to frame, because each frame may use a different modulation; averaged, the sets pile on top of each other.',
-         'Frames of different MODCODs have different lengths, so the header spacing varies; each still lands where its PLS code predicts.'],
-  decsat: ['Identify lists the MODCODs with counts ("QPSK 1/4 ×44, 32APSK 3/4 ×23, pilots"); a MODCOD read once among many frames is a misread header, not S2X.',
-           'The FEC thread decodes each frame by its own MODCOD; frames whose MODCOD is above threshold at this dish fail while the rest decode.',
-           'Multiple-stream outbounds often carry GSE type 0005h PDUs that are encrypted: the IP card says so.']
+  tell: ['The spectrum and the envelope look the same as those of CCM. The change is inside the frames.',
+         'The constellation changes its set of rings from frame to frame, because each frame can use a different modulation. In an averaged display, the sets lie one on top of the other.',
+         'Frames of different MODCODs have different lengths, thus the header spacing changes. Each header is still where its PLS code predicts.'],
+  decsat: ['Identify lists the MODCODs with counts ("QPSK 1/4 ×44, 32APSK 3/4 ×23, pilots"). A MODCOD that Identify reads one time in many frames is a header read error, not S2X.',
+           'The FEC thread decodes each frame with the MODCOD of that frame. Frames with a MODCOD that is above the threshold at this dish fail, and the other frames decode.',
+           'Multiple-stream outbounds often carry encrypted GSE type 0005h PDUs. The IP card tells you this.']
 },
 {
   id: 'dvbs', name: 'DVB-S (the older standard)', tag: 'standard · decodes',
-  where: 'Amateur DATV (QO-100), older feeds; on the Ku SCPC block most "possibly DVB-S" readings turn out to be K = 7 Viterbi modem links instead.',
+  where: 'Amateur DATV (QO-100) and older feeds use DVB-S. On the Ku SCPC block, most "possibly DVB-S" results are K = 7 Viterbi modem links, not DVB-S.',
   span: 400e3,
   carriers: [{ f: 0, rs: 250e3, alpha: 0.35, lvl: 20, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['Plain QPSK, roll-off 0.35, nothing periodic in the symbols: no PLHEADER, no unique word.',
-         'Only the decoder can confirm it: the sync bytes appear once the Viterbi code rate and puncturing phase are right.'],
-  decsat: ['Identify says "QPSK, no DVB-S2 PLHEADER — possibly DVB-S (not verified)".',
-           'The DVB-S decoder tries rate 1/2 … 7/8, rotation and inversion and keeps the one whose re-encoding matches; then RS(204,188) and the TS outputs.',
-           'The Viterbi K = 7 decoder runs on the same carriers for the non-DVB case (next cards).']
+  tell: ['The carrier is plain QPSK with roll-off 0.35. The symbols have no periodic pattern: no PLHEADER and no unique word.',
+         'Only the decoder can confirm it. The sync bytes appear when the Viterbi code rate and the puncturing phase are correct.'],
+  decsat: ['Identify reports "QPSK, no DVB-S2 PLHEADER — possibly DVB-S (not verified)".',
+           'The DVB-S decoder tries the rates 1/2 … 7/8, rotation and inversion. It keeps the combination for which the re-encoded data agrees with the input. Then it does RS(204,188) and gives the TS outputs.',
+           'The Viterbi K = 7 decoder operates on the same carriers for the signals that are not DVB (refer to the next cards).']
 },
 {
   id: 'ns4', name: 'NovelSat NS3 / NS4 (proprietary S2-like)', tag: 'fingerprint only',
-  where: 'Hypermux outbounds. On Intelsat 19 a ~10 kHz carrier read as NS4-like from its 2 % roll-off fit; it switched off before it could be recorded.',
+  where: 'Hypermux outbounds use it. On Intelsat 19, a ~10 kHz carrier looked NS4-like because of its 2 % roll-off fit. The carrier went off before a recording was possible.',
   span: 1.0e6,
   carriers: [{ f: 0, rs: 800e3, alpha: 0.02, lvl: 22, mod: '8psk' }],
   env: { type: 'continuous' }, cons: { mods: ['8psk'] },
-  tell: ['Edges sharper than any DVB-S2X roll-off allows: the skirts fit 2 % better than 5 %.',
-         'S2-style SOF and PLS headers that recur regularly but not where their PLS codes say the next frame starts.',
-         'The constellation cannot tell it apart: QPSK, 8PSK, 16APSK like S2.'],
-  decsat: ['Identify reports "DVB-S2-style headers off their own grid" and "α ≈ 0.02 (sharper than DVB-S2X allows)" as fingerprints, with the header spacing.',
-           'No decoder: the PLS meaning and the LDPC codes are not published. A long recording (at 10 kS/s one frame takes 3 s) would let the framing be measured.']
+  tell: ['The edges are sharper than any DVB-S2X roll-off permits. A 2 % roll-off fits the skirts better than a 5 % roll-off.',
+         'S2-style SOF and PLS headers occur at regular intervals, but not where their PLS codes say that the next frame starts.',
+         'The constellation does not identify it. It shows QPSK, 8PSK or 16APSK, the same as S2.'],
+  decsat: ['Identify reports "DVB-S2-style headers off their own grid" and "α ≈ 0.02 (sharper than DVB-S2X allows)" as fingerprints, together with the header spacing.',
+           'There is no decoder, because the PLS meaning and the LDPC codes are not public. A long recording would make it possible to measure the framing (at 10 kS/s, one frame takes 3 s).']
 },
 {
   id: 'tpc', name: 'TPC 2964 (Comtech CDM-600 / 570L)', tag: 'modem · decodes',
-  where: 'The Horizons 3e SCPC block: about fifty carriers, 43.6 kS/s voice links 58.8 kHz apart, 85–683 kS/s data links, and the 87.2 kS/s two-timeslot D&I++ pair.',
+  where: 'The Horizons 3e SCPC block has about fifty of these carriers. They are 43.6 kS/s voice links 58.8 kHz apart, 85–683 kS/s data links, and the 87.2 kS/s two-timeslot D&I++ pair.',
   span: 300e3,
   carriers: [{ f: -117.6e3, rs: 43.6e3, alpha: 0.25, lvl: 14, mod: 'qpsk' }, { f: -58.8e3, rs: 43.6e3, alpha: 0.35, lvl: 12, mod: 'qpsk' }, { f: 0, rs: 43.6e3, alpha: 0.25, lvl: 15, mod: 'qpsk' }, { f: 58.8e3, rs: 43.6e3, alpha: 0.25, lvl: 11, mod: 'qpsk' }, { f: 117.6e3, rs: 43.6e3, alpha: 0.35, lvl: 13, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['A comb of narrow carriers at a fixed spacing is the telltale of a voice SCPC block; each is plain QPSK (BPSK or 8PSK on some).',
-         'The fingerprint is the 20-bit unique word F50B8h every 2964 bits (1482 QPSK symbols), under any carrier phase.',
-         'The rate gives the payload: 43.6 kS/s × 2 × 2223/2964 = 65.4 kbit/s = one 64 kbit/s timeslot plus the D&I++ 46/45 overhead; 87.2 kS/s is two timeslots.'],
-  decsat: ['Identify: "QPSK, TPC 2964 unique word every 2964 bits — Intelsat IESS-315 turbo code".',
-           'The decoder finds the frame structure (432 hypotheses), decodes Chase–Pyndiah, then the payload: D&I++ voice (G.728 in bits 2–3), HDLC timeslot packets, HDLC IP, EDMAC with bridged Ethernet, Frame Relay, radar in BSC blocks or ASTERIX.',
-           'The Comtech CDM entry with "type found" picks TPC 2964, Viterbi or FastLink from the first look and the model from the data.']
+  tell: ['A comb of narrow carriers at a fixed spacing is the sign of a voice SCPC block. Each carrier is plain QPSK (some are BPSK or 8PSK).',
+         'The fingerprint is the 20-bit unique word F50B8h, which occurs every 2964 bits (1482 QPSK symbols) at any carrier phase.',
+         'The rate gives the payload. The calculation is 43.6 kS/s × 2 × 2223/2964 = 65.4 kbit/s, which is one 64 kbit/s timeslot plus the D&I++ 46/45 overhead. A rate of 87.2 kS/s is two timeslots.'],
+  decsat: ['Identify reports "QPSK, TPC 2964 unique word every 2964 bits — Intelsat IESS-315 turbo code".',
+           'The decoder finds the frame structure (432 hypotheses) and decodes with the Chase–Pyndiah algorithm. Then it decodes the payload: D&I++ voice (G.728 in bits 2–3), HDLC timeslot packets, HDLC IP, EDMAC with bridged Ethernet, Frame Relay, and radar in BSC blocks or ASTERIX.',
+           'The Comtech CDM entry with "type found" selects TPC 2964, Viterbi or FastLink from the first check. It selects the model from the data.']
 },
 {
   id: 'fastlink', name: 'Paradise Q-Flex FastLink', tag: 'modem · decodes',
-  where: 'About forty 95 kS/s links on Horizons 3e (128.5 kbit/s, QPSK 0.710), plus the 2×, 3× and 4× faster "CAP" links at 185.5, 276 and 366.5 kS/s.',
+  where: 'About forty 95 kS/s links on Horizons 3e use it (128.5 kbit/s, QPSK 0.710). The 2×, 3× and 4× faster "CAP" links at 185.5, 276 and 366.5 kS/s also use it.',
   span: 400e3,
   carriers: [{ f: -119e3, rs: 95e3, alpha: 0.25, lvl: 13, mod: 'qpsk' }, { f: 0, rs: 95e3, alpha: 0.25, lvl: 15, mod: 'qpsk' }, { f: 119e3, rs: 95e3, alpha: 0.25, lvl: 12, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['QPSK at 95.0 kS/s (or exactly 2, 3, 4 times it) with roll-off 0.25, 119 kHz apart in pairs: one carrier each way of a link.',
-         'The fingerprint is an 18-symbol sync word every 11 538 symbols: eight (2880, 2048) LDPC codewords a frame.',
-         'A carrier with this rate and roll-off that locks as nothing at all is probably two carriers on one frequency (paired-carrier mode).'],
-  decsat: ['Identify: "Paradise Q-Flex FastLink framing (sync word every 11 538 symbols: rate 0.710 …)".',
-           'The FastLink decoder: LDPC, the frame scrambler, Paradise closed-network + ESC framing, the 257-bit TDM multiplex, G.728 calls found from their silence fill and played; the faster links\' HDLC timeslot gives the site\'s IP (encrypted in transit on those seen).']
+  tell: ['The carriers are QPSK at 95.0 kS/s (or exactly 2, 3 or 4 times that rate) with roll-off 0.25. They are in pairs 119 kHz apart, one carrier for each direction of a link.',
+         'The fingerprint is an 18-symbol sync word every 11 538 symbols. One frame holds eight (2880, 2048) LDPC codewords.',
+         'A carrier with this rate and roll-off that does not lock as any signal type is probably two carriers on one frequency (paired-carrier mode).'],
+  decsat: ['Identify reports "Paradise Q-Flex FastLink framing (sync word every 11 538 symbols: rate 0.710 …)".',
+           'The FastLink decoder processes the LDPC code, the frame scrambler, the Paradise closed-network + ESC framing and the 257-bit TDM multiplex. It finds G.728 calls from their silence fill and plays them. The HDLC timeslot of the faster links gives the IP of the site (encrypted in transit on the links seen).']
 },
 {
-  id: 'viterbi', name: 'K = 7 Viterbi SCPC (IESS-308/309 and the like)', tag: 'modem · decodes',
-  where: 'The 9.6 and 64 kS/s CDM-570 links: the radar feeds (bisync track reports, ASTERIX in HDLC), idle HDLC lines, IBS/SMS framing.',
+  id: 'viterbi', name: 'K = 7 Viterbi SCPC (IESS-308/309 and equivalent)', tag: 'modem · decodes',
+  where: 'The 9.6 and 64 kS/s CDM-570 links use it. They carry the radar feeds (bisync track reports, ASTERIX in HDLC), idle HDLC lines and IBS/SMS framing.',
   span: 60e3,
   carriers: [{ f: 0, rs: 9.6e3, alpha: 0.35, lvl: 14, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['A slow QPSK carrier, 12–80 kHz wide, roll-off 0.35, no periodic symbol pattern at all.',
-         'At 20 MS/s with a 4096-point FFT a 9.6 kS/s carrier is two or three bins: it looks like a CW tone until a finer look shows its flat top.',
-         'Only the code tells: a K = 7 convolutional code at 1/2 … 7/8, usually with V.35 scrambling, often differential or NRZI.'],
-  decsat: ['Identify: "QPSK, no DVB-S2 PLHEADER — possibly DVB-S"; the carrier finder now resolves it as a carrier, not a narrow line.',
-           'The Viterbi decoder finds the rate, puncturing and orientation blind and follows a carrier that turns; the payload search then names HDLC, BSC, IBS, D&I++ or an idle line.']
+  tell: ['The carrier is slow QPSK, 12–80 kHz wide, with roll-off 0.35. It has no periodic symbol pattern.',
+         'At 20 MS/s with a 4096-point FFT, a 9.6 kS/s carrier is two or three bins wide. It looks like a CW tone until a display with more resolution shows its flat top.',
+         'Only the code identifies it. The code is a K = 7 convolutional code at 1/2 … 7/8, usually with V.35 scrambling and often differential or NRZI.'],
+  decsat: ['Identify reports "QPSK, no DVB-S2 PLHEADER — possibly DVB-S". The carrier finder now resolves it as a carrier, not as a narrow line.',
+           'The Viterbi decoder finds the rate, the puncturing and the orientation blind. It follows a carrier that turns. The payload search then names HDLC, BSC, IBS, D&I++ or an idle line.']
 },
 {
   id: 'tdma', name: 'TDMA (MF-TDMA return bursts)', tag: 'bursts · analyser',
-  where: 'VSAT returns: on Intelsat 19 three 1.42 MS/s inroutes in one group (852- and 1135-symbol bursts, 0.61 and 0.81 ms slots, 125 ms frames) and a 735 kS/s one; on Horizons 3e ~100 kS/s carriers on 91 % of the time with ~20 ms gaps.',
+  where: 'VSAT returns use it. Intelsat 19 has three 1.42 MS/s inroutes in one group (852- and 1135-symbol bursts, 0.61 and 0.81 ms slots, 125 ms frames). It also has one 735 kS/s inroute. Horizons 3e has ~100 kS/s carriers that are on for 91 % of the time, with gaps of ~20 ms.',
   span: 3.0e6,
   carriers: [{ f: -1.5e6, rs: 1.42e6, alpha: 0.2, lvl: 16, mod: 'qpsk', burst: 0 }, { f: 0, rs: 1.42e6, alpha: 0.2, lvl: 18, mod: 'qpsk', burst: 1 }, { f: 1.5e6, rs: 1.42e6, alpha: 0.2, lvl: 15, mod: 'qpsk', burst: 2 }],
   env: { type: 'slots', slotMs: 0.81, frameMs: 125, burstMs: 0.75, occupancy: 0.7, windowMs: 260 },
   cons: { mods: ['qpsk'], bursty: true },
-  tell: ['In the waterfall the carrier is a column of dashes, not a line: bursts of a few hundred to a few thousand symbols with silence between.',
-         'The power against time shows the slot grid: bursts of one length (or two), a frame that repeats, silent slots where no terminal sent.',
-         'Every burst starts with a preamble (known symbols) and often a short field that names the terminal; the constellation is clean only during a burst and falls back to noise between.',
-         'The spectrum of an averaged display looks like a weak continuous carrier, which is how a burst carrier passes for QPSK at a glance; an instantaneous one flickers.'],
-  decsat: ['Identify: "QPSK in bursts — a TDMA carrier (on 91 % of the time, gaps of ~20 ms, 9 dB deep)".',
-           'The TDMA decoder (one carrier or a whole MF-TDMA group in one VFO): bursts from the envelope, each demodulated on its own, the layout read blind (preamble, pilots, fixed fields), the slot grid and frame, terminals by power, carrier and slot offset or by the preamble field. Record writes every burst\'s symbols to a .bursts file for working out the coding offline.',
-           'The coding inside the bursts is not known yet (a long code; no parity check within 14 bits).']
+  tell: ['In the waterfall, the carrier is a column of dashes, not a line. The bursts have a few hundred to a few thousand symbols, with silence between them.',
+         'The power against time shows the slot grid. It shows bursts of one length (or two), a frame that repeats, and silent slots where no terminal sent a burst.',
+         'Each burst starts with a preamble (known symbols) and often a short field that names the terminal. The constellation is clean only during a burst. Between bursts, it shows only noise.',
+         'On an averaged display, the spectrum looks like a weak continuous carrier. Thus, in a short check, a burst carrier looks like QPSK. On an instantaneous display, the spectrum flickers.'],
+  decsat: ['Identify reports "QPSK in bursts — a TDMA carrier (on 91 % of the time, gaps of ~20 ms, 9 dB deep)".',
+           'The TDMA decoder takes one carrier or a full MF-TDMA group in one VFO. It finds the bursts from the envelope and demodulates each burst independently. It reads the layout blind (preamble, pilots, fixed fields) and finds the slot grid and the frame. It identifies the terminals by power, carrier and slot offset, or by the preamble field. Record writes the symbols of each burst to a .bursts file, which you can use offline to find the coding.',
+           'The coding inside the bursts is not known at this time. It is a long code, with no parity check within 14 bits.']
 },
 {
   id: 'stdma', name: 'STDMA groups (slotted, self-organising TDMA)', tag: 'bursts · analyser',
-  where: 'The frequency plan\'s "STDMA Group n" slots on Horizons 3e: 115 kHz wide, QPSK at ~100–120 kS/s, several terminals sharing a fixed slot plan; the groups at 12.33 and 12.35 GHz.',
+  where: 'These are the "STDMA Group n" slots of the frequency plan on Horizons 3e. Each slot is 115 kHz wide, with QPSK at ~100–120 kS/s, and several terminals share a fixed slot plan. The groups are at 12.33 and 12.35 GHz.',
   span: 500e3,
   carriers: [{ f: -115e3, rs: 105e3, alpha: 0.05, lvl: 14, mod: 'qpsk', burst: 0 }, { f: 0, rs: 105e3, alpha: 0.05, lvl: 16, mod: 'qpsk', burst: 1 }, { f: 115e3, rs: 105e3, alpha: 0.05, lvl: 13, mod: 'qpsk', burst: 2 }],
   env: { type: 'slots', slotMs: 22, frameMs: 220, burstMs: 19, occupancy: 0.9, windowMs: 700 },
   cons: { mods: ['qpsk'], bursty: true },
-  tell: ['Like TDMA but with long bursts and a plan: each terminal keeps a slot, so the same slots fill frame after frame and the gaps sit at fixed places (~20 ms every ~220 ms here).',
-         'Roll-off is tight (0.05) and the groups sit 115 kHz apart.',
-         'The burst preambles recur every 59–72 symbols within a burst, which once fooled the DVB-S2 search into "PLHEADERs every 72 symbols".'],
-  decsat: ['Identify names the bursts (on 89–95 % of the time, gaps of 17–21 ms) and refuses to call it DVB-S2 (proprietary-S2 header spacing must be at least 1000 symbols).',
-           'The TDMA decoder takes it like any burst carrier: slot grid, frame, terminals, the bursts\' symbols to a file. What the bursts carry is open.']
+  tell: ['It is like TDMA, but with long bursts and a plan. Each terminal keeps a slot, thus the same slots are full in each frame. The gaps stay at fixed positions (~20 ms every ~220 ms here).',
+         'The roll-off is small (0.05) and the groups are 115 kHz apart.',
+         'The burst preambles occur every 59–72 symbols within a burst. In the past, this caused the DVB-S2 search to report "PLHEADERs every 72 symbols" incorrectly.'],
+  decsat: ['Identify reports the bursts (on for 89–95 % of the time, gaps of 17–21 ms). It does not call the carrier DVB-S2, because the header spacing of proprietary S2 must be a minimum of 1000 symbols.',
+           'The TDMA decoder handles it as it handles any burst carrier. It gives the slot grid, the frame and the terminals, and writes the symbols of the bursts to a file. The content of the bursts is not known.']
 },
 {
   id: 'c8psk', name: 'Comtech 8PSK (TPC 2964 on 8PSK)', tag: 'modem · decodes',
-  where: 'An ED-137 radio-over-IP link on Horizons 3e: 477.9 kS/s one way, 238.9 kS/s the other, 8PSK with roll-off 0.25.',
+  where: 'An ED-137 radio-over-IP link on Horizons 3e uses it. The link is 477.9 kS/s in one direction and 238.9 kS/s in the other direction, 8PSK with roll-off 0.25.',
   span: 1.2e6,
   carriers: [{ f: 0, rs: 477.9e3, alpha: 0.25, lvl: 18, mod: '8psk' }],
   env: { type: 'continuous' }, cons: { mods: ['8psk'], phaseNoise: 0.06 },
-  tell: ['An 8PSK ring (eight points) where the SCPC block is otherwise QPSK; the s⁸ spectral line stands 19–23 dB above the s⁴ one.',
-         'Frames of 988 symbols (2964 bits) with the unique word on three-bit symbols.',
-         'The carrier loop must be narrow: wider than 1 kHz it slipped 135 times in 6 s. Watch the ring breathe with the phase noise.'],
-  decsat: ['Identify: "8PSK, TPC 2964 unique word …"; the TPC decoder on 8PSK (Gray-labelled as the manual\'s figure) then EDMAC, bridged Ethernet and the IP: ED-137 RTP with PTT and squelch, SIP, the radio\'s voice played while PTT or squelch is on.']
+  tell: ['The constellation is an 8PSK ring (eight points), but the other carriers of the SCPC block are QPSK. The s⁸ spectral line is 19–23 dB above the s⁴ line.',
+         'The frames have 988 symbols (2964 bits), with the unique word on three-bit symbols.',
+         'The carrier loop must be narrow. With a loop wider than 1 kHz, it slipped 135 times in 6 s. Look at the ring while it moves with the phase noise.'],
+  decsat: ['Identify reports "8PSK, TPC 2964 unique word …". The TPC decoder operates on 8PSK (with Gray labels, as the figure in the manual shows). Then it decodes EDMAC, bridged Ethernet and the IP: ED-137 RTP with PTT and squelch, and SIP. It plays the voice of the radio while PTT or squelch is on.']
 },
 {
   id: 'beacon', name: 'Beacons and CW tones', tag: 'line · beacon decoder',
-  where: 'The satellite\'s Ku beacons (on Intelsat 19 at 12253.5 and 12256.5 MHz), telemetry phase-modulated on them; test tones; the HackRF\'s own DC spike at the centre.',
+  where: 'Examples are the Ku beacons of the satellite (on Intelsat 19 at 12253.5 and 12256.5 MHz), which have phase-modulated telemetry. Other examples are test tones and the DC spike of the HackRF at the centre.',
   span: 140e3,
   carriers: [{ f: 0, rs: 0, alpha: 0, lvl: 40, mod: 'cw', kind: 'cw' }, { f: -48e3, rs: 9.6e3, alpha: 0.5, lvl: 14, mod: 'cw', kind: 'side' }, { f: 48e3, rs: 9.6e3, alpha: 0.5, lvl: 14, mod: 'cw', kind: 'side' }],
   env: { type: 'beacon' }, cons: { mods: ['cw'] },
-  tell: ['A single line: all the power in one or two bins at any FFT size, with the window\'s own leakage skirt and nothing flat on top.',
-         'A telemetry beacon has sidebands either side, mirror images of each other: on Intelsat 19 a 48 kHz subcarrier, 4800 bit/s bi-phase — two humps with a notch at ±48 kHz, lines in them, and lines at ±96 kHz (the subcarrier\'s second harmonic, which the phase modulation makes).',
-         'The constellation is one spot; the power against time is flat.'],
-  decsat: ['Identify, on a VFO over the line and its sidebands: "Satellite beacon — residual carrier, PCM/PSK/PM — subcarrier 48.000 kHz, 4800 bit/s bi-phase". On a VFO over the line alone: "narrow carrier … C/N0 … dB-Hz"; claimed from its tick, it goes to the beacon decoder in a 200 kHz VFO.',
-           'The Satellite beacon decoder: frequency, drift and C/N0 charted, the telemetry\'s frames (FAF320, 2048 bits, a 0–31 counter), the major frame as a map, any word plotted, a pointing tone; CCSDS frames too. Over one sideband alone Identify sees BPSK bi-phase chips and says so.']
+  tell: ['It is a single line. All the power is in one or two bins at any FFT size, with only the leakage skirt of the window and no flat top.',
+         'A telemetry beacon has a sideband on each side, and each sideband is the mirror image of the other. On Intelsat 19, the beacon has a 48 kHz subcarrier with 4800 bit/s bi-phase. This gives two humps with a notch at ±48 kHz and lines in them. It also gives lines at ±96 kHz, which are the second harmonic of the subcarrier that the phase modulation makes.',
+         'The constellation is one spot. The power against time is flat.'],
+  decsat: ['On a VFO over the line and its sidebands, Identify reports "Satellite beacon — residual carrier, PCM/PSK/PM — subcarrier 48.000 kHz, 4800 bit/s bi-phase". On a VFO over the line only, Identify reports "narrow carrier … C/N0 … dB-Hz". When you claim the line from its tick, it goes to the beacon decoder in a 200 kHz VFO.',
+           'The Satellite beacon decoder gives charts of frequency, drift and C/N0. It gives the frames of the telemetry (FAF320, 2048 bits, a 0–31 counter) and the major frame as a map. It also gives a plot of any word and a pointing tone. It also decodes CCSDS frames. Over one sideband only, Identify sees BPSK bi-phase chips and reports them.']
 },
 {
-  id: 'hackrf', name: 'HackRF artefacts (not signals)', tag: 'receiver · beware',
-  where: 'Every capture: the DC spike at the centre, spurs at exact 1.25 MHz and 1.875 MHz steps of IF, ~12.7 MHz-spaced bumps, Bluetooth bursts from the 2.4 GHz band, and overload products at too much gain.',
+  id: 'hackrf', name: 'HackRF artefacts (not signals)', tag: 'receiver · caution',
+  where: 'Each capture has them. They are the DC spike at the centre, spurs at exact 1.25 MHz and 1.875 MHz steps of IF, and bumps ~12.7 MHz apart. They are also Bluetooth bursts from the 2.4 GHz band, and overload products when the gain is too high.',
   span: 10e6,
   carriers: [{ f: -3.2e6, rs: 1.2e6, alpha: 0.2, lvl: 20, mod: 'qpsk' }, { f: 2.1e6, rs: 95e3, alpha: 0.25, lvl: 14, mod: 'qpsk' }],
   artefacts: { dc: true, spurs: [-3.75e6, -1.25e6, 1.25e6, 3.75e6], bump: 2.6e6, bt: true },
   env: { type: 'bluetooth', windowMs: 250 }, cons: { mods: ['qpsk'], phaseNoise: 0.02, blips: true },
-  tell: ['A retune is the test: real carriers stay at the same RF while spurs and bumps move with the tuning. Press "Retune +2 MHz" below and watch.',
-         'Spurs are lines at whole-MHz, 1.25 MHz or 1.875 MHz steps of IF; the bumps are 400–650 kHz wide "carriers" whose IF offset steps with the tuning.',
-         'Bluetooth and Wi-Fi reach the IF as short wideband bursts a millisecond long, scattered in time and frequency: the flecks in the waterfall and the spikes in the power trace.',
-         'Overload (LNA 40 dB on a full Ku slice, input above −25 dBFS) raises the floor beside carriers and makes narrow ones slip, long before the ADC clips.'],
-  decsat: ['The carrier finder leaves narrow lines out of "claim carriers"; Identify calls a spur "narrow carrier" and a bump "VFO too narrow / modulated".',
-           'The status bar\'s input level turns orange above −25 dBFS: lower the LNA gain (24 dB is right on this dish). A carrier that misbehaves at one tuning is usually clean a few MHz either side.',
-           'The generic PSK demodulator coasts through a Bluetooth burst instead of losing lock.'],
+  tell: ['A retune is the test. Real carriers stay at the same RF, but spurs and bumps move with the tuning. Push "Retune +2 MHz" below. Then look at the panes.',
+         'Spurs are lines at whole-MHz, 1.25 MHz or 1.875 MHz steps of IF. The bumps are 400–650 kHz wide "carriers" whose IF offset changes in steps with the tuning.',
+         'Bluetooth and Wi-Fi get to the IF as short wideband bursts, one millisecond long, at random times and frequencies. They are the flecks in the waterfall and the spikes in the power trace.',
+         'Overload (LNA 40 dB on a full Ku slice, input above −25 dBFS) lifts the floor adjacent to carriers and makes narrow carriers slip. This occurs long before the ADC clips.'],
+  decsat: ['The carrier finder does not include narrow lines in "claim carriers". Identify calls a spur "narrow carrier" and a bump "VFO too narrow / modulated".',
+           'The input level in the status bar becomes orange above −25 dBFS. Then decrease the LNA gain (24 dB is correct on this dish). A carrier that is bad at one tuning is usually clean a few MHz to each side.',
+           'The generic PSK demodulator continues through a Bluetooth burst and keeps lock.'],
   button: { label: 'Retune +2 MHz', action: 'retune' }
 },
 {
   id: 'unknown', name: 'Unknown codes (VersaFEC-like QPSK, fast BPSK)', tag: 'no decoder yet',
-  where: 'Two 54 kS/s QPSK carriers in the Horizons 3e block that fit no K = 7 rate (64 000 × 46/45 / (2 × 3/5) = 54.5 kS/s: a rate-3/5 code over a D&I++ stream would fit), and a pair of 937 kS/s BPSK carriers on the same satellite at 12.50–12.52 GHz.',
+  where: 'Two 54 kS/s QPSK carriers in the Horizons 3e block fit no K = 7 rate. The calculation 64 000 × 46/45 / (2 × 3/5) = 54.5 kS/s shows that a rate-3/5 code over a D&I++ stream is a possible fit. There is also a pair of 937 kS/s BPSK carriers on the same satellite at 12.50–12.52 GHz.',
   span: 200e3,
   carriers: [{ f: 0, rs: 54.5e3, alpha: 0.35, lvl: 13, mod: 'qpsk' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['Looks exactly like the Viterbi or DVB-S carriers: plain QPSK or BPSK, nothing periodic.',
-         'The tell is negative: no unique word, no sync word, no PLHEADER, and the Viterbi search tries every rate and phase without a lock ("finding the code rate (171 tries)").',
-         'The symbol rate is the best clue to the code: work back from a likely data rate and overhead.'],
-  decsat: ['Identify: "QPSK, no DVB-S2 PLHEADER — possibly DVB-S (not verified)"; the DVB-S and Viterbi decoders both report no rate found.',
-           'The generic PSK decoder records the symbols for a blind code search offline (the FastLink LDPC was found that way).']
+  tell: ['It looks the same as the Viterbi or DVB-S carriers. It is plain QPSK or BPSK with no periodic pattern.',
+         'The sign is negative: no unique word, no sync word and no PLHEADER. The Viterbi search tries each rate and phase and gets no lock ("finding the code rate (171 tries)").',
+         'The symbol rate is the best clue to the code. Calculate back from a probable data rate and overhead.'],
+  decsat: ['Identify reports "QPSK, no DVB-S2 PLHEADER — possibly DVB-S (not verified)". The DVB-S decoder and the Viterbi decoder each report that they found no rate.',
+           'The generic PSK decoder records the symbols for a blind code search offline. Such a search found the FastLink LDPC.']
 },
 {
   id: 'cid', name: 'DVB-CID (carrier ID under a carrier)', tag: 'hidden · decodes',
-  where: 'Under modern uplink modulators\' carriers (none found under the carriers recorded here so far); DecSAT\'s own test signal puts one under a DVB-S2 carrier.',
+  where: 'It is under the carriers of modern uplink modulators. The recordings made here up to now have none under their carriers. The test signal of DecSAT puts one under a DVB-S2 carrier.',
   span: 2.0e6,
   carriers: [{ f: 0, rs: 1.12e6, alpha: 0.2, lvl: 22, mod: 'qpsk' }, { f: 220, rs: 224e3, alpha: 0.2, lvl: -5.5, mod: 'cid', kind: 'cid' }],
   env: { type: 'continuous' }, cons: { mods: ['qpsk'] },
-  tell: ['Nothing to see: a BPSK signal spread 4096 chips a bit at 224 kchip/s sits 27.5 dB below the host carrier\'s spectral density, 220 Hz above its centre.',
-         'Only correlating with the spreading code brings it out of the noise: one frame every 36 s (18 s on carriers of 512 kBd and up).'],
-  decsat: ['A Carrier ID VFO on the host (at least 1.35 × the chip rate wide) finds the code in under a second and reads the modulator\'s identifier, position, telephone and text, with the tracking shown live.']
+  tell: ['There is nothing to see. The CID is a BPSK signal, spread with 4096 chips for each bit at 224 kchip/s. It is 27.5 dB below the spectral density of the host carrier and 220 Hz above its centre.',
+         'Only correlation with the spreading code lifts it above the noise. There is one frame every 36 s (18 s on carriers of 512 kBd and more).'],
+  decsat: ['A Carrier ID VFO on the host (a minimum of 1.35 × the chip rate wide) finds the code in less than one second. It reads the identifier, position, telephone and text of the modulator, and shows the tracking live.']
 },
 {
   id: 'wide', name: 'Wide transponders (DTH and trunking)', tag: 'wider than the receiver',
-  where: 'Broadcast and trunk carriers at 27–45 MS/s on the same satellites: 7.2 MS/s 8PSK 5/6 on Intelsat 19 decodes, the 11.6 and 12.39–12.61 GHz transponders do not fit a 20 MHz capture.',
+  where: 'These are broadcast and trunk carriers at 27–45 MS/s on the same satellites. The 7.2 MS/s 8PSK 5/6 carrier on Intelsat 19 decodes. The 11.6 and 12.39–12.61 GHz transponders do not fit in a 20 MHz capture.',
   span: 10e6,
   carriers: [{ f: 0, rs: 30e6, alpha: 0.2, lvl: 18, mod: '8psk', kind: 'wide' }],
   env: { type: 'continuous' }, cons: { mods: ['8psk'] },
-  tell: ['No noise floor anywhere in the capture: the carrier is wider than the HackRF\'s 20 MHz, so its edges are off the screen and Identify sees only a slope or a flat top.',
-         'A 7–8 MS/s carrier still fits with room either side and decodes normally.'],
-  decsat: ['Identify: "VFO too narrow for this carrier — widen it" or "modulated, no PLHEADER"; such carriers are handled from recorded IQ made with a wider receiver, not live.']
+  tell: ['The capture shows no noise floor. The carrier is wider than the 20 MHz of the HackRF, thus its edges are off the screen. Identify sees only a slope or a flat top.',
+         'A 7–8 MS/s carrier still fits, with space on each side, and decodes normally.'],
+  decsat: ['Identify reports "VFO too narrow for this carrier — widen it" or "modulated, no PLHEADER". DecSAT processes such carriers from IQ recordings that a wider receiver made, not live.']
 }];
 
 // ------------------------------------------------------------ helpers
@@ -506,12 +506,12 @@ function build() {
       <p class="where">${s.where}</p>
       <div class="panes">
         <div class="pane"><canvas data-pane="spectrum"></canvas><div class="cap">spectrum · ±${fmtHz(s.span).replace(/^[+−]/, '')} · dB above the floor</div></div>
-        <div class="pane"><canvas data-pane="waterfall"></canvas><div class="cap">waterfall · the last ${Math.round(s.env.windowMs || 250)} ms, newest at the top</div></div>
+        <div class="pane"><canvas data-pane="waterfall"></canvas><div class="cap">waterfall · the last ${Math.round(s.env.windowMs || 250)} ms, the newest row at the top</div></div>
         <div class="pane"><canvas data-pane="constellation"></canvas><div class="cap">constellation · live</div></div>
         <div class="pane"><canvas data-pane="envelope"></canvas><div class="cap">power against time · ms before now, dB above the floor</div></div>
       </div>
       <div class="notes">
-        <div><h3>How to tell it</h3><ul>${s.tell.map(t => `<li>${t}</li>`).join('')}</ul></div>
+        <div><h3>How to identify it</h3><ul>${s.tell.map(t => `<li>${t}</li>`).join('')}</ul></div>
         <div><h3>What DecSAT does</h3><ul>${s.decsat.map(t => `<li>${t}</li>`).join('')}</ul>${s.button ? `<p><button class="small" id="btn-${s.id}">${s.button.label}</button> <span class="legend" id="note-${s.id}"></span></p>` : ''}</div>
       </div>`;
     main.appendChild(sec);
@@ -523,7 +523,7 @@ function build() {
     cards.push(card);
     if (s.button) document.getElementById('btn-' + s.id).addEventListener('click', () => {
       state.retune = (state.retune + 2e6) % 8e6; card.wf.lastT = null; drawAll(card, card.t, 0);
-      document.getElementById('note-' + s.id).textContent = state.retune ? `tuned ${fmtHz(state.retune)}: the spurs, the bump and the DC spike moved, the two carriers did not` : 'back at the first tuning';
+      document.getElementById('note-' + s.id).textContent = state.retune ? `Tuned ${fmtHz(state.retune)}. The spurs, the bump and the DC spike moved. The two carriers did not move.` : 'The receiver is back at the first tuning.';
     });
   }
   if ('IntersectionObserver' in window) {
