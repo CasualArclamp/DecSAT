@@ -35,7 +35,7 @@ pub mod vfo;
 pub mod wireshark;
 pub mod zoom;
 
-pub use carriers::{Carrier, detect_carriers};
+pub use carriers::{Carrier, detect_carriers, detect_receiver_carriers};
 pub use cid::CidView;
 /// The Intelsat 19 DAMA outbound's receiver and what it shows.
 pub use decsat_bgan as bgan;

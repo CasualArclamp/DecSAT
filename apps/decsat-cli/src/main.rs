@@ -615,6 +615,9 @@ fn scan(
     let reader = IqFileReader::open(&file, fmt, rate, 1 << 16)
         .with_context(|| format!("opening {}", file.display()))?;
     println!("scanning {} at {:.3} MS/s", reader.describe(), rate / 1e6);
+    // The capture's length in samples as the reader counts them (not the
+    // file's size: a WAV header, a one-channel file).
+    let file_samples = reader.samples();
 
     let mut eng = Engine::start(
         Box::new(reader),
@@ -672,9 +675,6 @@ bands that come and go (TDMA, or Bluetooth in a HackRF):"
     // takes cover wherever the reading happened to be, and a carrier on
     // for part of it was listed by chance (LES 105, on for 160 s of a
     // 720 s capture: in 1 scan of 3).
-    let file_samples = std::fs::metadata(&file)
-        .ok()
-        .map(|m| m.len() / fmt.bytes_per_sample() as u64);
     let t_list = Instant::now();
     let mut takes = vec![front.carriers];
     // Where in the capture each take was (samples read by then).
@@ -751,6 +751,12 @@ carriers listed from the first {:.0} s of the {:.0} s capture (the rest was not 
     // Part-time carriers whose answer named nothing and came from where they
     // were off the air: heard again where they are on, below.
     let mut again = vec![false; ids.len()];
+    // The latest provisional answer of each VFO not yet taken: reported
+    // at the timeout rather than nothing.
+    let mut latest: Vec<Option<decsat_engine::Identification>> = vec![None; ids.len()];
+    // Wall time after which a provisional answer is taken: within the
+    // timeout however short it is.
+    let prov_wall = SCAN_PROVISIONAL_WALL.min(Duration::from_secs_f64(0.8 * timeout.max(0.0)));
     let t_id = Instant::now();
     while found.iter().zip(&again).any(|(f, &a)| f.is_none() && !a)
         && t_id.elapsed().as_secs_f64() < timeout
@@ -767,13 +773,18 @@ carriers listed from the first {:.0} s of the {:.0} s capture (the rest was not 
             // word). Signal time, not wall time: with 17 VFOs on a 2.4 MS/s
             // capture, 8 s of wall time once gave each under 2 s of signal.
             // Wall time only as the last resort.
-            if found[i].is_none()
-                && let Some(st) = eng.vfo_status(id)
-                && (!st.provisional
-                    || st.listened_s > SCAN_PROVISIONAL_S
-                    || t_id.elapsed() > SCAN_PROVISIONAL_WALL)
-                && let Some(ident) = st.identification
-            {
+            let Some(st) = eng.vfo_status(id).filter(|_| found[i].is_none()) else {
+                continue;
+            };
+            let take =
+                !st.provisional || st.listened_s > SCAN_PROVISIONAL_S || t_id.elapsed() > prov_wall;
+            if !take {
+                if st.identification.is_some() {
+                    latest[i] = st.identification;
+                }
+                continue;
+            }
+            if let Some(ident) = st.identification {
                 if names_nothing(&ident) && on_air[i].as_ref().is_some_and(|o| !o.covers(pos)) {
                     eng.remove_vfo(id);
                     again[i] = true;
@@ -821,9 +832,18 @@ carriers listed from the first {:.0} s of the {:.0} s capture (the rest was not 
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    for (i, f) in found.iter().enumerate() {
-        if f.is_none() {
-            println!("  #{i}  (no result within {timeout:.0} s)");
+    for i in 0..found.len() {
+        if found[i].is_none() {
+            match latest[i].take() {
+                Some(ident) if !again[i] => {
+                    println!(
+                        "  #{i}  {} (provisional: the longer listen did not end within {timeout:.0} s)",
+                        ident.summary()
+                    );
+                    found[i] = Some(ident);
+                }
+                _ => println!("  #{i}  (no result within {timeout:.0} s)"),
+            }
         }
     }
     if !decode {

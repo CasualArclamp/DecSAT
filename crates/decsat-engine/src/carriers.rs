@@ -269,6 +269,14 @@ pub(crate) fn passband(s: &[f32]) -> (usize, usize) {
     )
 }
 
+/// [`detect_carriers`] on the receiver's own band, whose middle bin is
+/// its DC: a recorder's DC notch there is filled in first (see
+/// [`fill_dc_notch`]). A spectrum centred elsewhere (a VFO's) has no such
+/// notch, and a real gap at its middle must stay: use [`detect_carriers`].
+pub fn detect_receiver_carriers(spectrum_db: &[f32], rate: f64, min_snr_db: f32) -> Vec<Carrier> {
+    detect_carriers(&fill_dc_notch(spectrum_db), rate, min_snr_db)
+}
+
 /// Detect carriers in an FFT-shifted dB spectrum (bin 0 = −rate/2).
 ///
 /// `min_snr_db` is how far above the floor a carrier's peak must stand. The
@@ -282,8 +290,6 @@ pub fn detect_carriers(spectrum_db: &[f32], rate: f64, min_snr_db: f32) -> Vec<C
         return Vec::new();
     }
     let bin_hz = rate / full as f64;
-    let filled = fill_dc_notch(spectrum_db);
-    let spectrum_db = &filled[..];
     let (lo, hi) = passband(spectrum_db);
     let s = &spectrum_db[lo..=hi];
     let n = s.len();
@@ -472,6 +478,9 @@ const DC_NOTCH_DB: f32 = 3.0;
 fn fill_dc_notch(spectrum_db: &[f32]) -> Vec<f32> {
     let mut s = spectrum_db.to_vec();
     let dc = s.len() / 2;
+    if dc < DC_GUARD_BINS + 1 {
+        return s;
+    }
     let (l, r) = (dc - DC_GUARD_BINS - 1, dc + DC_GUARD_BINS + 1);
     if r >= s.len() {
         return s;
@@ -497,6 +506,9 @@ const SIDELOBE_DOWN_DB: f32 = 8.0;
 /// And at most this share of its carrier's width (in theory half; LES 112's
 /// upper sidelobe measured 1.2 kHz against a 2.0 kHz main lobe).
 const SIDELOBE_WIDTH: f64 = 0.75;
+/// How far from its carrier's centre a sidelobe may reach, in the
+/// carrier's symbol rates: the third of sinc² ends at 4.
+const SIDELOBE_REACH_RATES: f64 = 4.0;
 
 /// Take the sidelobes of carriers of square pulses into their carriers.
 ///
@@ -515,9 +527,15 @@ fn absorb_sidelobes(carriers: &mut Vec<Carrier>) {
     for pass in 0..SIDELOBE_PASSES {
         for i in 0..carriers.len() {
             let c = carriers[i];
-            if c.narrow || gone[i] {
+            // Only a slow carrier's: square pulses are Inmarsat-C's (and
+            // other slow BPSK's). A fast carrier is shaped, and a weaker
+            // carrier beside it is a carrier.
+            if c.narrow || gone[i] || c.symbol_rate_hz > SLOW_RATE {
                 continue;
             }
+            // Sidelobes end within this of the centre (sinc²'s third ends
+            // at 4 symbol rates): a carrier further off is not one.
+            let most = SIDELOBE_REACH_RATES * c.symbol_rate_hz;
             // The first sidelobes as said; each later order 3 dB further
             // down (sinc²: −13.3, −17.8, −20.8 dB) and up to 0.3 of the
             // carrier's width (grown by then) beyond its edge.
@@ -537,6 +555,7 @@ fn absorb_sidelobes(carriers: &mut Vec<Carrier>) {
                     || o.snr_db > c.snr_db - down
                     || o.bandwidth_hz > SIDELOBE_WIDTH * c.bandwidth_hz
                     || d > reach_limit(o)
+                    || d + o.bandwidth_hz / 2.0 > most
                 {
                     continue;
                 }
@@ -729,12 +748,37 @@ mod tests {
         let mut s = vec![-40.0f32; 4096];
         s[2048 - 50..2048 + 50].fill(-18.0);
         s[2048 - 2..=2048 + 2].fill(-30.0);
-        let c = detect_carriers(&s, 78_125.0, 6.0);
+        let c = detect_receiver_carriers(&s, 78_125.0, 6.0);
         assert_eq!(c.len(), 1, "{c:?}");
+        // A VFO's spectrum is not filled: there the gap may be real.
+        assert_eq!(detect_carriers(&s, 78_125.0, 6.0).len(), 2);
         // No notch: untouched.
         let mut t = vec![-40.0f32; 4096];
         t[100..200].fill(-18.0);
         assert_eq!(fill_dc_notch(&t), t);
+    }
+
+    #[test]
+    fn weaker_neighbours_that_are_not_sidelobes_stay() {
+        // A transponder and a weaker carrier beside it: not a slow
+        // carrier's sidelobe, kept, and the transponder not widened.
+        let mut c = vec![lump(0.0, 36e6, 20.0), lump(22e6, 5e6, 10.0)];
+        absorb_sidelobes(&mut c);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0].bandwidth_hz, 36e6);
+        // A TDM (1.2 kS/s) with its sidelobes, and a weaker carrier 5 kHz
+        // off: beyond where sidelobes reach (4 symbol rates), kept.
+        let mut tdm = lump(0.0, 2000.0, 20.0);
+        tdm.symbol_rate_hz = 1200.0;
+        let mut c = vec![
+            lump(-1700.0, 900.0, 7.0),
+            tdm,
+            lump(1700.0, 900.0, 7.0),
+            lump(5000.0, 3000.0, 8.0),
+        ];
+        absorb_sidelobes(&mut c);
+        let centres: Vec<f64> = c.iter().map(|c| c.center_hz).collect();
+        assert_eq!(centres, [0.0, 5000.0]);
     }
 
     #[test]

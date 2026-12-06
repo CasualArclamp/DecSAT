@@ -46,11 +46,6 @@ const QUEUE: usize = 64;
 const POLL: Duration = Duration::from_millis(100);
 /// Samples of silence a read returns while nothing arrives.
 const IDLE_SAMPLES: usize = 256;
-/// Once samples flow, how long none may come before a read hands back
-/// silence. Gaps shorter than this are the sender's bursts (rtl_tcp sends
-/// 256 KB at a time, 128 ms apart at 1.024 MS/s), and silence spliced into
-/// them moved the symbol timing: a 1200 Bd carrier never found a frame.
-const STALL: Duration = Duration::from_secs(1);
 /// The longest a connect may take before the sender is called absent.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the connect waits for an rtl_tcp header.
@@ -647,9 +642,9 @@ pub struct NetIqSource {
     scratch: Vec<Iq>,
     /// Buffers still to be thrown away after a retune.
     skip: u32,
-    /// When the last samples came: until a [`STALL`] after it, a read
-    /// waits for more rather than hand back silence.
-    last_data: Option<Instant>,
+    /// When samples came, and the sender's gaps: a read waits a gap out
+    /// rather than hand back silence ([`crate::burst`]).
+    burst: crate::burst::BurstClock,
     ended: bool,
 }
 
@@ -767,7 +762,7 @@ impl NetIqSource {
             carry: Vec::new(),
             scratch: Vec::new(),
             skip: 0,
-            last_data: None,
+            burst: Default::default(),
             ended: false,
         })
     }
@@ -834,13 +829,13 @@ impl IqSource for NetIqSource {
                     }
                     let _ = self.recycle.send(bytes);
                     if !out.is_empty() {
-                        self.last_data = Some(Instant::now());
+                        self.burst.data();
                         return Ok(out.len());
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // Between a flowing sender's bursts: wait on.
-                    if self.last_data.is_some_and(|t| t.elapsed() < STALL) {
+                    if self.burst.waiting() {
                         continue;
                     }
                     // Nothing yet, or the sender stopped: silence, so the

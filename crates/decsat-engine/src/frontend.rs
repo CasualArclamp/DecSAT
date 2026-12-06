@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use decsat_core::Iq;
 use decsat_io::IqSource;
 
-use crate::carriers::{Carrier, detect_carriers, resolve_narrow};
+use crate::carriers::{Carrier, detect_receiver_carriers, resolve_narrow};
 use crate::spectrum::Spectrum;
 use crate::vfo::{self, VfoHandle, VfoId, VfoSettings, VfoStatus};
 use crate::zoom::{self, Zoom, ZoomRow};
@@ -673,7 +673,7 @@ fn run_spectrum(
         }
         let carriers = (last_carriers.elapsed() >= Duration::from_millis(500)).then(|| {
             last_carriers = Instant::now();
-            let mut found = detect_carriers(&avg_db, rate, carrier_snr_db);
+            let mut found = detect_receiver_carriers(&avg_db, rate, carrier_snr_db);
             if found.iter().any(|c| c.narrow) {
                 let cap = 1usize << (block.len() / 4).max(1).ilog2();
                 let want = (spec.size() * 16).min(cap);

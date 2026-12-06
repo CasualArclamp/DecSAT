@@ -108,6 +108,24 @@ impl IqFileReader {
         self.fmt
     }
 
+    /// Samples in the capture, as [`IqSource::read`] counts them: a WAV
+    /// file's data chunk (its header left out, a one-channel file's
+    /// samples one each), or the whole of a raw file.
+    pub fn samples(&self) -> Option<u64> {
+        let width = (self.fmt.bytes_per_sample() / if self.mono { 2 } else { 1 }) as u64;
+        let bytes = match self.len {
+            Some(len) => len,
+            None => self
+                .inner
+                .get_ref()
+                .metadata()
+                .ok()?
+                .len()
+                .saturating_sub(self.start),
+        };
+        (width > 0).then(|| bytes / width)
+    }
+
     /// Start `n` samples into the capture: the next [`IqSource::read`]
     /// begins there (a rewind still goes back to the start).
     pub fn skip_samples(mut self, n: u64) -> Result<Self> {

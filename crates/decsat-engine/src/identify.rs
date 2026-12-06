@@ -351,6 +351,12 @@ pub struct Identification {
     /// on its phase ([`crate::beacon::look`]).
     #[serde(skip)]
     pub beacon: Option<crate::beacon::Look>,
+    /// Named a beacon, but in a VFO narrow enough for an Inmarsat-C TDM
+    /// and from a look too short for its unique word (or at a rate of
+    /// its): the VFO looks again at [`STDC_LISTEN_S`]. Kept apart from
+    /// `symbol_rate`, which stays the beacon's (none).
+    #[serde(skip)]
+    pub stdc_look_again: bool,
 }
 
 /// A carrier keyed on and off, as TDMA terminals share one (the STDMA
@@ -450,6 +456,7 @@ impl Identification {
             conv_code: None,
             biphase: false,
             beacon: None,
+            stdc_look_again: false,
         }
     }
 
@@ -703,6 +710,10 @@ pub fn symbol_rate_moved(x: &[Iq], rate: f64, rs: f64) -> Option<f64> {
 /// TDMs (square pulses through a matched filter for α = 0.35) the true
 /// rate and its multiples settle at 0.16–0.28; rates that are no multiple
 /// of it stay at 0.47–0.61.
+/// The fastest carrier, by either rate guess, Hz, whose square pulses'
+/// comb is looked for (an Inmarsat-C TDM's guesses go to 4.8 kS/s, its
+/// sidelobes counted in).
+const COMB_SLOW_RATE: f64 = 12_000.0;
 const COMB_TIMING_LOCK: f32 = 0.35;
 /// How much worse the loop may do at a fundamental it has not settled on
 /// than at the line it came from. A weak comb's do about the same (0.47 at
@@ -1487,7 +1498,7 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     let beacon = beacons
         .then(|| crate::beacon::look(x, rate, bandwidth.unwrap_or(rate)))
         .flatten();
-    let mut stdc_rate = None;
+    let mut look_again = false;
     if let Some(b) = beacon.filter(|b| b.telemetry.is_some()) {
         // An LES TDM under a line in the VFO can read as a beacon: live (an
         // RTL-SDR at 2.4 MS/s) three did, their "telemetry" at 60 or 1200
@@ -1496,21 +1507,22 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
         // rate is Inmarsat-C's, the verdict carries 1200 Bd so the VFO
         // looks again longer. (That look need not measure 1200 Bd itself:
         // on LES 112 it once made 4800 Bd of it.)
-        let near = stdc_rate_or_multiple;
-        let other = identify_with(x, rate, bandwidth, false);
-        if matches!(&other.verdict, Verdict::NotDvbS2 { hint } if names_stdc(hint)) {
-            return other;
-        }
-        // A look shorter than the unique word's listen: once more, at
-        // that length, whatever rates it read (live, LES 145's
-        // "telemetry" came out at 60 bit/s, and the other look's rate at
-        // a multiple not looked for).
-        let short = (x.len() as f64) < (STDC_LISTEN_S - 0.5) * rate;
-        if short
-            || other.symbol_rate.is_some_and(near)
-            || b.telemetry.as_ref().is_some_and(|t| near(t.1))
-        {
-            stdc_rate = Some(decsat_stdc::SYMBOL_RATE);
+        // Only in a VFO narrow enough for a TDM (the live ones were in
+        // 4–6 kHz): a beacon in a wider VFO costs one look, not two.
+        if bandwidth.is_some_and(stdc_narrow_vfo) {
+            let near = stdc_rate_or_multiple;
+            let other = identify_with(x, rate, bandwidth, false);
+            if matches!(&other.verdict, Verdict::NotDvbS2 { hint } if names_stdc(hint)) {
+                return other;
+            }
+            // A look shorter than the unique word's listen: once more, at
+            // that length, whatever rates it read (live, LES 145's
+            // "telemetry" came out at 60 bit/s, and the other look's rate
+            // at a multiple not looked for).
+            let short = (x.len() as f64) < (STDC_LISTEN_S - 0.5) * rate;
+            look_again = short
+                || other.symbol_rate.is_some_and(near)
+                || b.telemetry.as_ref().is_some_and(|t| near(t.1));
         }
         let mut id = Identification::bare(
             Verdict::NotDvbS2 {
@@ -1527,7 +1539,7 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
         );
         id.carrier_locked = true;
         id.beacon = Some(b);
-        id.symbol_rate = stdc_rate;
+        id.stdc_look_again = look_again;
         return id;
     }
     // A Hann-windowed tone that falls between bins spreads over ~5 bins, so
@@ -1588,10 +1600,14 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     // A carrier of square pulses (Inmarsat-C) has lines at every multiple
     // of its rate, the third often the strongest, and its sidelobes widen
     // the band the first guess came from: find the comb's fundamental.
-    let least = 0.5 * half_power_width(&db, rate, band.floor_db, band.symbol_rate_hz);
-    if let Some(r) = comb_fundamental(&bb, rate, band.symbol_rate_hz, rs, least) {
-        rs = r;
-        id.symbol_rate_source = Some(RateSource::Cyclic);
+    // Only on a slow carrier: a fast one is shaped (no comb to find), and
+    // the search is not cheap at a wide VFO's rate.
+    if band.symbol_rate_hz.max(rs) <= COMB_SLOW_RATE {
+        let least = 0.5 * half_power_width(&db, rate, band.floor_db, band.symbol_rate_hz);
+        if let Some(r) = comb_fundamental(&bb, rate, band.symbol_rate_hz, rs, least) {
+            rs = r;
+            id.symbol_rate_source = Some(RateSource::Cyclic);
+        }
     }
     id.symbol_rate = Some(rs);
 

@@ -120,9 +120,6 @@ pub enum DecoderKind {
     /// and the broadcast System Information (network, location area,
     /// neighbours, timing). Measured, not in the GMR-2 specification.
     Gmr2,
-    /// Inmarsat-C (STD-C) forward channel ([`crate::stdc`]): the NCS
-    /// common channel or an LES TDM, 1200 Bd BPSK, decoded to frames.
-    Stdc,
     /// Generic PSK/APSK: lock any linearly modulated carrier and write its
     /// hard-decided symbols to a `.bin` file, one byte per symbol; on BPSK
     /// and QPSK look for a convolutional code meanwhile (the Viterbi
@@ -152,6 +149,11 @@ pub enum DecoderKind {
     IqRecord,
     /// Zoomed spectrum and level only.
     Spectrum,
+    /// Inmarsat-C (STD-C) forward channel ([`crate::stdc`]): the NCS
+    /// common channel or an LES TDM, 1200 Bd BPSK, decoded to frames.
+    /// Last, so the variants before it keep their numbers on the remote
+    /// wire (postcard encodes a variant by its index).
+    Stdc,
 }
 
 impl DecoderKind {
@@ -2105,9 +2107,12 @@ impl Worker {
                     // unique word, but no listen for frame headers.
                     // "More than one carrier" in a narrow VFO from a short
                     // look: a TDM beside a line may be named at 6 s.
-                    let several = matches!(&id.verdict, Verdict::NotDvbS2 { hint }
+                    // A beacon in a narrow VFO that may be a TDM under a
+                    // line: looked at again at 6 s (its rate stays none).
+                    let several = (matches!(&id.verdict, Verdict::NotDvbS2 { hint }
                         if hint == crate::identify::SEVERAL_CARRIERS)
                         && crate::identify::stdc_narrow_vfo(self.settings.bandwidth_hz)
+                        || id.stdc_look_again)
                         && buf.len() < stdc_n;
                     let needed = if several { Some(stdc_n) } else { None }.or_else(|| {
                         id.symbol_rate.and_then(|rs| {

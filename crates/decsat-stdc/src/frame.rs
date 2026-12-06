@@ -640,6 +640,27 @@ const ROW_MATCH: f64 = 0.75;
 /// The least share of rows with their first two symbols equal at an offset
 /// [`find_rows`] tries (random data has a half).
 const ROW_EQUAL: f64 = 0.7;
+/// The most share of a stretch's symbol pairs, at either alignment, that
+/// may be equal. Inmarsat-C's symbols are scrambled and interleaved: half
+/// their pairs are equal. A carrier at 600 Bd or slower timed at 1200 Bd
+/// has every pair at one alignment equal, so every row starts with two
+/// equal symbols at half the offsets, and over those offsets, the
+/// unique word's 64 phases and the windows, chance passed [`ROW_MATCH`]
+/// several times a look (Aero P channels at 1545 MHz named TDMs).
+const SLOW_PAIRS: f64 = 0.7;
+
+/// Whether `soft` looks slower than 1200 Bd: [`SLOW_PAIRS`] or more of its
+/// pairs `(2k + a, 2k + a + 1)` equal, at alignment `a` 0 or 1.
+fn paired(soft: &[f32]) -> bool {
+    (0..2).any(|a| {
+        let pairs = soft.len().saturating_sub(a) / 2;
+        pairs > 0
+            && (0..pairs)
+                .filter(|&k| bit(soft[a + 2 * k]) == bit(soft[a + 2 * k + 1]))
+                .count() as f64
+                >= SLOW_PAIRS * pairs as f64
+    })
+}
 
 /// The unique word found in a short stretch of symbols, as Identify looks
 /// for it: too short for [`sync_at`]'s whole frame.
@@ -684,7 +705,7 @@ pub fn find_rows(soft: &[f32]) -> Option<RowMatch> {
 
 fn find_rows_in(soft: &[f32]) -> Option<RowMatch> {
     let n = soft.len().saturating_sub(2) / ROW_SYMBOLS;
-    if n < MIN_ROWS {
+    if n < MIN_ROWS || paired(soft) {
         return None;
     }
     let row_bits = |o: usize| -> Vec<Option<u8>> {
@@ -1341,6 +1362,28 @@ mod tests {
                 }
             }
             assert_eq!(find_rows(&fill), None);
+        }
+    }
+
+    #[test]
+    fn no_rows_in_a_slower_carrier() {
+        // 600 Bd BPSK (an Aero P channel) timed at 1200 Bd: every symbol
+        // twice, so every row starts with two equal symbols at half the
+        // offsets. Six seconds, as Identify's second look; clean and at
+        // Es/N0 5 dB; either pairing. Not the unique word (a 1545 MHz
+        // recording had 2–5 such carriers named a TDM a scan).
+        let mut r = Rng(23);
+        let sigma = (0.5 / 10f32.powf(0.5)).sqrt();
+        for k in 0..20 {
+            let data: Vec<f32> = (0..3601)
+                .map(|_| if r.next() & 1 == 0 { 1.0 } else { -1.0 })
+                .flat_map(|s| [s, s])
+                .skip(k % 2)
+                .take(7200)
+                .collect();
+            assert_eq!(find_rows(&data), None, "clean, seed {k}");
+            let noisy: Vec<f32> = data.iter().map(|s| s + sigma * r.gauss()).collect();
+            assert_eq!(find_rows(&noisy), None, "noisy, seed {k}");
         }
     }
 
