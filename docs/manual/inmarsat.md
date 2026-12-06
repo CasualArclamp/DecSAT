@@ -128,8 +128,8 @@ decsat decode les112_78125Sps.cf32 --decoder stdc --offset 0 --bandwidth 4000 --
 - **Messages.** Message Data is put back together for each LES and
   logical channel, in packet order. Gaps are listed, not glued over. A
   packet sent twice is kept once. The Announcement on the NCS gives the
-  number of packets and the length of the last one, so the message closes
-  when it is complete. Without an Announcement, a message closes after
+  number of packets and the length of the last one (in characters for
+  ITA2), so the message closes when it is complete. Without an Announcement, a message closes after
   6 frames without a packet, and says that it does not know how many
   packets to expect.
 - **EGC.** Single-header and double-header EGC are put back together.
@@ -203,8 +203,8 @@ jq -r 'select(.record=="message") | .line' dir/*_stdc_*.jsonl
 
 Identify names an Inmarsat-C carrier by its unique word at 1200 Bd. A
 carrier that it cannot name at once gets a second look after 6 s of
-signal. A claim of the carrier, the survey, or `scan --decode` runs the
-decoder on it. `decsat scan` finds and decodes every Inmarsat-C carrier in
+signal, so the name comes after about 8 s. A claim of the carrier, the
+survey, or `scan --decode` runs the decoder on it. `decsat scan` finds and decodes every Inmarsat-C carrier in
 a capture, all at the same time:
 
 ```bash
@@ -221,7 +221,7 @@ identifying…
 …
 #### #8  -904.3 kHz  Inmarsat-C (STD-C) 1200 Bd TDM → frames (1.2 kS/s)
 == LES TDM 104 Vizada-Telenor, Norway · 82 frames · last 733 at 01:45:33.12 UTC
-Inmarsat-C: 82 frames (0 missed), carrier +113.8 Hz, Es/N0 8.8 dB · last frame 733 (01:45:33.12 UTC), channel BER 0.00 % · 0 phase jumps in all
+Inmarsat-C: 82 frames (0 missed), carrier +113.8 Hz, Es/N0 8.8 dB · last frame 733 (01:45:33.12 UTC), channel BER 0.00 % · 0 phase jumps in all · carrier found 1 time(s)
   packets: 466 good, 0 without checksum, 0 bad · Signalling Channel 328, Bulletin Board 82, Logical Channel Clear 16, …
   messages: 4 (4 whole, 0 EGC, 0 EGC repeats dropped), 0 still open
 …

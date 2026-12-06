@@ -36,7 +36,7 @@ On the waterfall:
 | **right- or middle-drag** | Pan. With a live HackRF, a pan past the edge of the span (or at full span) tunes the radio. The spectrum follows the mouse. The VFOs stay on their carriers and continue to decode. A VFO that goes out of the span stops until **Tune to it** in its settings brings it back |
 | **drag on empty space** | Draw a new VFO |
 | **double-click** | Put a VFO there |
-| **click a green bracket** | Claim a detected carrier with a VFO of the correct width. The VFO uses the decoder that DecSAT knows the carrier needs. If DecSAT does not know, it finds the decoder as the Survey does (Identify, then DVB-S2 or the Comtech *type found*) |
+| **click a green bracket** | Claim a detected carrier with a VFO of the correct width. The VFO uses the decoder that DecSAT knows the carrier needs. If DecSAT does not know, it finds the decoder as the Survey does (Identify, then the decoder for what it saw: DVB-S2, BGAN, Inmarsat-C, the Comtech *type found*, …) |
 | **shift-click a green bracket** | Claim the carrier with the decoder that *New VFOs run* gives |
 | **click a violet dashed bracket** | Make a TDMA VFO across a band whose power comes and goes. A grey dashed bracket is Bluetooth that leaks into the HackRF, not the satellite |
 | **drag a VFO** / **its edge** | Move the VFO / change its width |
@@ -126,10 +126,12 @@ once*). For each carrier, the survey does these steps:
 1. It gives the carrier its own VFO for Identify.
 2. It starts the decoder for the signal type. A DVB-S2 carrier gets the
    GSE/IP decoder. A BGAN forward carrier gets the BGAN decoder. An
-   Inmarsat-C carrier gets the Inmarsat-C decoder. A modem
-   carrier (TPC 2964, the K = 7 code, a FastLink)
-   gets the *type found* model of the Comtech entry. Bursts, and signals
-   that Identify cannot name, have no decoder at this time.
+   Inmarsat-C carrier gets the Inmarsat-C decoder. An IS-19 DAMA outbound
+   gets its own decoder, and a beacon with telemetry the beacon decoder.
+   Bursts get the TDMA burst analyser. A modem
+   carrier (TPC 2964, the K = 7 code, a FastLink, or plain BPSK or QPSK)
+   gets the *type found* model of the Comtech entry. Signals that Identify
+   cannot name have no decoder at this time.
 3. It gives the decoder a time to lock (*give up after*, 40 s by default).
 4. If the decoder locks, the survey monitors it for a few more seconds.
    Thus the data that the carrier contains shows.
@@ -286,9 +288,8 @@ survey, or `scan --decode` runs the BGAN decoder on it (see
 Identify names an **Inmarsat-C** carrier (the NCS common channel or an
 LES TDM, BPSK at 1200 Bd) by its unique word. A 1200 Bd carrier that it
 cannot name at once gets a second look after 6 s of signal, so the name
-can take a few seconds to come. The survey and `scan --decode` wait for
-it. A claim of the carrier, the survey, or `scan --decode` runs the
-Inmarsat-C decoder on it (see [Inmarsat](inmarsat.md#inmarsat-c-std-c-l-band)).
+comes after about 8 s. A click on its bracket, the survey and
+`scan --decode` wait for it, and then run the Inmarsat-C decoder on it (see [Inmarsat](inmarsat.md#inmarsat-c-std-c-l-band)).
 
 For the other signals, Identify looks for fingerprints of proprietary
 waveforms:
@@ -353,7 +354,10 @@ for the slower links: ▶, ● and *play when G.728 speech is found*. For a
 data recording, use `decsat payload … --voice-out call.wav`.
 
 A carrier that is too slow to show three frames in the first look gets the
-mark *provisional* while Identify listens longer. Between identifications,
+mark *provisional* while Identify listens longer. A click on a bracket,
+the survey and `decsat scan` take a provisional answer after 8.5 s of
+signal (in the GUI, after 15 s at the latest), so that an Inmarsat-C
+carrier's second look has come. Between identifications,
 Identify continues to demodulate with the values that it found. Thus the
 constellation and the Es/N0 stay live.
 

@@ -6612,6 +6612,16 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
   other carriers, only slow ones' answers can change; of three, one now
   goes to the burst analyser ("16APSK in bursts", before "modulated", no
   decoder).
+- **Outside the decoder** (checked against `main` for anything made
+  worse): the network and SDR++ sources had handed the engine silence
+  whenever 100 ms passed with no data, which rtl_tcp's bursts set off
+  between nearly every pair; they now wait 1.5 times the sender's longest
+  recent gap (0.25–1 s). The unique-word test turns down a carrier at
+  600 Bd or slower (2–5 Aero P channels at 1545.3 MHz had been named
+  TDMs). Sidelobes are folded only into carriers of 10 kS/s or slower,
+  within 4 of their rates, and gqrx's DC notch filled only in the
+  receiver's band. `DecoderKind::Stdc` is last on the remote wire, which
+  is `PROTO` 5: a client and server must both be this version.
 - **Packets** (`decsat-stdc::packet`): every type in words with its
   checksum; the card; Record writes `.frm` (SatDump's layout) and JSON
   Lines.

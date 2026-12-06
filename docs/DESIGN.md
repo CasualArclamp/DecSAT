@@ -158,7 +158,7 @@ IqSource (HackRF 20 MS/s, or a wideband file)
 | **Inmarsat BGAN forward** | The F80T4.5X-8B bearer (16-QAM, 151.2 kBd, ETSI TS 102 744): real-time carrier/timing/frame sync, ten-level turbo FEC with a re-encode acceptance test, bearer control, IP carving, findings. A port of DecBGAN; needs the free ETSI Annex C tables. See `docs/BGAN.md`. | done (physical layer) |
 | **Inmarsat Classic Aero** | *(2026-11-19, asked for by Rory.)* DecAero's receiver on a VFO: `decsat-engine/src/aero.rs` runs DecAero's channel worker (`decaero-engine::channel::run`, a git dependency pinned to a DecAero commit, so there is one copy of the code; since 2026-11-19 commit 966fe8b, which adds the post-filter on 21000 bit/s speech that Rory asked for, not yet in a DecAero release) on the VFO's baseband on a thread of its own, turns its events into log lines, plays its voice through the app's player and keeps the figures for the card. Rory's choices: one decoder that names the channel itself (P 600/1200/10500, R/T bursts, C 8400/21000), VFOs placed by hand (voice assignments are logged, not followed), and the card is the DVB card with Aero's figures in its places: the margin and the Es/N0 bar ticked where the code gives up. Measured on DecAero's recordings, played `--fast`: P 1200 348 good signal units (DecAero 342), P 600 168 (168), P 10500 2720; the 21000 bit/s call decodes with +3.6 dB margin mid-call. A VFO under 4 kHz (less than 9 kS/s of IQ) names a slow channel but never locks: the card says to widen it. The voice is played through the app's own resampler, which needed no change for 8 kHz speech: measured flat to 3 kHz, −0.5 dB at 3.4 kHz, images about 4 kHz at −71 dB or lower (a test holds it). Not done: following assignments, an aircraft list, call recordings (the log goes to a text file on Record). | done |
 | **Inmarsat GMR-2+** | *(2026-11-23, asked for by Rory.)* The IsatPhone network's 50 kHz forward control carriers on a VFO: `decsat-engine/src/gmr2/` (`mod.rs` demodulator and session, `code.rs` the block codes, `si.rs` the System Information). The coding is measured, not specified (research notes `research_notes/gmr2/NOTES.md`): tail-biting rate-1/3 K = 9 (575/623/727), punctured, interleaved, Walsh-32 with a 4-word scrambler that cancels in word pairs, so each block is a GF(2) solve done once at start; the S-SCH carries 25 bits + the 05.003 CRC10, the broadcast block 184 bits + the 05.003 Fire code. Demodulator after the notes' Python: RRC 0.35 at 4 samples a bit, runs gated on power, carrier from the squared signal's lines at 2fc ± Rb/2 (bit-spaced squaring fails on OQPSK: the other rail is mid-transition), timing and phase by the most-on-one-axis measure in 200-bit pieces. Rory's choices: 50 kHz carriers only, card only (no GSMTAP or log file), the compact Aero-style card (mockup 1 of 5), and a constellation (rail pairs, four clusters). Measured on the channel 88 recording, `--fast`: sync 203/204, broadcast 407/410, 1 % CPU of one core live. Not done: the frames 19–25 high-margin sync's own 40-bit code (unknown), the 200 kHz full-rate carriers, the beam map's corner coding. | done |
-| **Inmarsat-C (STD-C)** | *(2026-12-04, planned.)* The forward channels of the Inmarsat-C store-and-forward service on a VFO: the NCS common channel and the LES TDMs (1200 Bd BPSK, 8.64 s frames). Frames, packets and their checksums, the signalling in words, messages put back together per logical channel and EGC (SafetyNET/FleetNET) messages per sequence number, and every message's bytes kept whole and classified: IA5, ITA2, 8-bit text, known binary formats, or high-entropy (likely encrypted or compressed). Identify names the carriers, so `decsat scan --decode` finds and decodes them without help. See §3f. | planned |
+| **Inmarsat-C (STD-C)** | *(2026-12-04 to 2026-12-05.)* The forward channels of the Inmarsat-C store-and-forward service on a VFO: the NCS common channel and the LES TDMs (1200 Bd BPSK, 8.64 s frames). Frames, packets and their checksums, the signalling in words, messages put back together per logical channel and EGC (SafetyNET/FleetNET) messages per sequence number, and every message's bytes kept whole and classified: IA5, ITA2, 8-bit text, known binary formats, or high-entropy (likely encrypted or compressed). Identify names the carriers, so `decsat scan --decode` finds and decodes them without help. See §3f. | done |
 | **IQ recorder** | That VFO's narrowband IQ to a file | M1 |
 | **Spectrum only** | Zoomed spectrum, level, occupied bandwidth; no decode | done |
 
@@ -369,7 +369,7 @@ a capture.
 
 ## 3f. Inmarsat-C (STD-C)
 
-*Planned 2026-12-04; steps 1–4 of *Order of work* built the same day.* Asked for with these
+*Planned 2026-12-04; all seven steps of *Order of work* built 2026-12-04 to 2026-12-05.* Asked for with these
 requirements: decode Inmarsat-C messages, detect encrypted content,
 decode ITA2 and any other encoding a message may use, and find and decode
 the carriers without help (`decsat scan FILE --decode`; added the same
@@ -403,7 +403,7 @@ wrong* below).
 | Need | In DecSAT already | To check |
 |---|---|---|
 | K = 7, rate ½ Viterbi | `decsat-modem::conv::Viterbi` (G1 = 171₈, G2 = 133₈, newest bit at bit 6) | Confirmed 2026-12-04: the same code. SatDump's 109 and 79 (newest bit at bit 0) are 133₈ and 171₈ with the newest bit at bit 6, sent Y first, then X. |
-| 1200 Bd BPSK demodulator | `decsat-engine::psk` (generic PSK), Aero's A-BPSK receiver (600/1200 bit/s, through DecAero) | Roll-off and filtering of STD-C are not known to us. The carriers measure about 2.0 kHz wide at 1200.08 Bd, so measure the roll-off from a recording. |
+| 1200 Bd BPSK demodulator | `decsat-engine::psk` (generic PSK), Aero's A-BPSK receiver (600/1200 bit/s, through DecAero) | Roll-off and filtering of STD-C are not known to us. The carriers measure about 2.0 kHz wide at 1200.08 Bd, so measure the roll-off from a recording. **Found 2026-12-04:** no shaping, square pulses (see *Detection*); the decoder is its own (`decsat-engine::stdc`) on `PskDemod`. |
 | A VFO decoder with a card, CLI and remote | The GMR-2+ decoder: `DecoderKind`, its view and session in `vfo.rs`, a card in the GUI, `--decoder` in the CLI, the messages in `decsat-remote` | — |
 
 ### Physical and frame layer
@@ -588,8 +588,10 @@ byte later, a short one earlier). What the bytes showed:
   not zero (repeating patterns, up to 340 bytes). Nothing is read there.
 - **Multiframe packets** are put back together from the pieces between
   each 0x3D/0x3E packet's 2-byte header and its checksum, the large
-  packet's own header giving its length; a continuation without a start,
-  or a bad piece, loses the large packet and is counted.
+  packet's own header giving its length; a continuation without a start
+  loses the large packet and is counted. (Since the live check below: the
+  pieces come to that length less 2, its own checksum not sent, so it is
+  whole there, its last 2 bytes 0, and good if all its pieces were.)
 
 ### Messages
 
@@ -619,7 +621,9 @@ the live capture, all eleven carriers decoded at once by `scan --decode`:
 
 - **The Announcement says when a message is whole.** Its packet count and
   its "last count", the bytes in the last packet (64, 100 and 20 for the
-  messages seen, each exactly its last packet's length), close a message
+  messages seen, each exactly its last packet's length; for ITA2,
+  presentation 6, its 5-bit characters, as the live check below found),
+  close a message
   the moment its packets are in. The packets came 5 or 6 frames after the
   Announcement; one is matched to a message whose first packet comes at
   most 30 frames later, on the same station and channel. Announcements go
@@ -868,7 +872,9 @@ each. Nothing else is named. What was found:
   TDM tuned onto DC. `detect_carriers` fills such a notch first.
 - **The sidelobes** are folded into their carrier, in three passes (the
   first, second and third, each 3 dB further down), so the list has one
-  carrier per TDM. A slow carrier's VFO is at least 3.5 rates wide (no
+  carrier per TDM. (Since 2026-12-05 only for carriers of 10 kS/s or
+  slower, and within 4 of their symbol rates: a weaker carrier beside a
+  transponder had been folded in.) A slow carrier's VFO is at least 3.5 rates wide (no
   more than 3 kHz over its listed width), for the sidelobes and comb.
 - **Step 7c** (`decsat_stdc::find_rows`) compares each row's unique-word
   bit with the row before's — no sign to guess, and a 180° slip costs one
@@ -878,11 +884,16 @@ each. Nothing else is named. What was found:
   in a fade moves the offset). It needs 24 rows, 3/4 of the changes
   right: in 13 rows random data passed at the most-equal offsets, where
   a third of the changes come right by chance. 9000 random stretches of
-  3–20 s: none named. So the 2 s first look never names a TDM; the longer
+  3–20 s: none named. A stretch where 70 % or more of the pairs at the
+  best offset are equal is turned down (2026-12-05): a carrier at 600 Bd
+  or slower timed at 1200 Bd has every pair equal, and 2–5 of the Aero
+  P channels at 1545.3 MHz had been named TDMs (Inmarsat-C's own: about
+  a half). So the 2 s first look never names a TDM; the longer
   listen does (a TDM named is then taken as sure, not provisional).
 - `scan` takes five carrier lists 500 ms apart and keeps carriers seen in
   two, merged when they drew together, and waits 8 s for the longer
-  listen before it takes a provisional answer. A second STD-C name within
+  listen before it takes a provisional answer (8.5 s of signal since
+  2026-12-05: see *A click in the GUI* below). A second STD-C name within
   1.5 kHz of one is not decoded twice. The report gives frames for now;
   packets, messages and the LES's name come with steps 4 and 5.
 
@@ -960,7 +971,35 @@ TDMs; the 2.4 MS/s capture again):
   of 3 scans (was 11), 20 messages (was 14); the 1.8 MS/s, 625 and
   78 kS/s recordings as before.
 
-### Where the code goes (proposed)
+**A click in the GUI, 2026-12-05.** A click on a TDM's bracket started
+the Comtech decoder. The click's auto-pick and the survey took a
+provisional answer after 6.5 s of signal, but the second look ends 8 s
+in (a first look of up to 2 s, then `STDC_LISTEN_S`), so every TDM was
+the first look's plain BPSK/QPSK ("convolutional code K = 2"), which
+`pick` gives to the Comtech type-found model. `scan`, the survey and the
+click now share `decsat_engine::PROVISIONAL_LISTEN_S` (8.5 s); the GUI's
+wall-time fallback is 15 s and the survey's Identify limit 20 s. Every
+TDM of the 1.8 and 2.4 MS/s captures is then named on a click.
+
+**Other paths checked against `main`, 2026-12-05** (a review for anything
+the work could make worse elsewhere):
+
+- `DecoderKind::Stdc` is the last variant, so the others keep their
+  postcard indices on the remote wire; `PROTO` is 5.
+- A beacon keeps no symbol rate; the beacon's second look is its own flag
+  (`stdc_look_again`, not on the wire), and runs only in a VFO of 12 kHz
+  or less.
+- The recorder's DC notch is filled only in the receiver's own band
+  (`detect_receiver_carriers`); VFO and TDMA spectra are as before.
+- Identify's comb search runs only on carriers of 12 kS/s or slower.
+- `scan` takes a provisional answer within 0.8 of `--timeout`, reports the
+  latest one at the timeout rather than nothing, and takes the capture's
+  length from the reader (a WAV header left out, one-channel files right).
+- The network and SDR++ sources wait 1.5 times the sender's longest recent
+  gap (0.25–1 s) for its next burst before giving the engine silence,
+  instead of always 1 s.
+
+### Where the code goes (as built)
 
 - `crates/decsat-stdc`, a new crate like `decsat-bgan`: the frame layer
   (deinterleave, Viterbi through `decsat-modem::conv`, descramble), packets,
@@ -1020,7 +1059,8 @@ TDMs; the 2.4 MS/s capture again):
      128 ms apart at 1.024 MS/s) set off between nearly every pair, moving
      the symbol timing several times a second. Not a frame was found.
      Now silence comes only before the first data or after a second with
-     none (`STALL`), with a test.
+     none (`STALL`), with a test. (Since held to what the sender's gaps
+     need, 0.25–1 s: see *Other paths checked against `main`*.)
    `crates/decsat-stdc/examples/stdc_symbols.rs` shows a symbol file's
    frames row by row (shift, polarity, errors).
 3. Detection: the narrow-carrier rate fix, Identify's step 7c and
@@ -1094,8 +1134,8 @@ TDMs; the 2.4 MS/s capture again):
 The LES TDMs carry private traffic to individual ships. EGC broadcasts
 (SafetyNET) are public, but many countries forbid using or disclosing the
 contents of private radio communications (47 U.S.C. §605 in the US,
-the UK Wireless Telegraphy Act 2006). The manual page will say so, as for
-the other decoders that can show private traffic.
+the UK Wireless Telegraphy Act 2006). The manual page
+(`docs/manual/inmarsat.md`, *Legal note*) says so.
 
 ## 4. Workspace layout
 
@@ -1148,7 +1188,10 @@ crates/
                   timeslot's sub-rate bits)
   decsat-stdc     Inmarsat-C (STD-C) forward channels, §3f: frame sync with
                   row-by-row polarity, deinterleaving, Viterbi (through
-                  decsat-modem's), descrambling; packets and messages to come
+                  decsat-modem's), descrambling (frame); packets and their
+                  fields (packet); messages and EGC put back together
+                  (message); what a message's bytes are (content); the
+                  unique-word test Identify uses (find_rows)
   decsat-io       HackRF source (libhackrf FFI / soapy), IQ file reader/writer
                   (cs8/cs16/cf32), HackRF TX sink, ring buffers
   decsat-engine   orchestrates RX (and TX) chain; ACM state; multistream/ISI
@@ -1277,7 +1320,7 @@ After BBFRAMEs exist, GS-mode payload is GSE. Implement:
 - **T — TDMA** *(2026-10-14, §3c)*: T1 analyser (bursts, layout, slots, frame, terminals) and T2 per-burst demodulation through the layout — done, on the live IS-19 group; T3 payload decoding next.
 - **N — network IQ** *(2026-11-03, copied from DecLAB's `declab_io::net`)*: `decsat_io::net`, raw IQ over TCP (connect or listen) or UDP, so radios DecSAT has no driver for come in through the program that drives them (the user's SDRplay RSPduo, through SDR++'s IQ Exporter). int8/int16/int32 scaled as SDR++ scales them; rtl_tcp recognised from its `RTL0` header and tuned through `NetIqControl::tune` (DecSAT's `IqSource` has no retune). The stream carries no rate or frequency: the GUI's *Network IQ* window takes the rate, the sender's frequency and the LNB LO; `describe()` shows the rate measured after 2 s. While nothing arrives a read returns 256 samples of silence every 100 ms, so the engine never blocks. The wideband sweep refuses it (DecSAT cannot tune the sender). `decsat decode --net URL --iq TYPE --rate HZ`. Checked on the simulated DVB-S carrier over TCP: QPSK 3/4 locks at Es/N0 14.2 dB, as from the file (14.1).
 - **N2 — SDR++ server** *(2026-12-03)*: `decsat_io::sdrpp`, a client for `sdrpp --server` (its protocol read from SDR++'s `server.cpp`, `sdrpp_server_client.cpp` and `smgui.cpp`, GPL-3.0). Two parts: `SdrppControl` is the connection (rate, tuning, the server's menu as a list of widgets, set by label) and `SdrppSource` is the started radio, so the menu can be set while the radio is stopped, which is when most SDR++ sources allow a change of source or rate. Every menu action asks for the menu back (SDR++ does so only for marked widgets): the GUI then shows what the server made of the value. A source keeps its start rate; the GUI starts a new one when the server's rate changes. Zstandard through the `zstd` crate that `decsat-remote` already brings in. The wideband sweep refuses it. Not offered by `decsat-server`. `decsat decode --sdrpp HOST [--sdrpp-mhz F] [--sdrpp-set LABEL=VALUE]`. Checked against SDR++ on the same machine (its Network source fed by `net_send`): the 32APSK carrier of `tests/decdvb-scene_8Msps.cs8` locks as int16, as int8 and as float32 with Zstandard.
-- **C — Inmarsat-C** *(planned 2026-12-04, §3f)*: the STD-C forward channels (NCS common channel and LES TDMs) on a VFO: frame layer, demodulator, detection by Identify and `decsat scan --decode`, packets, messages and EGC, and the content classifier (IA5, ITA2, 8-bit text, binary formats, likely encrypted), in that order.
+- **C — Inmarsat-C** *(2026-12-04 to 2026-12-05, §3f; done)*: the STD-C forward channels (NCS common channel and LES TDMs) on a VFO: frame layer, demodulator, detection by Identify and `decsat scan --decode`, packets, messages and EGC, and the content classifier (IA5, ITA2, 8-bit text, binary formats, likely encrypted), in that order.
 - **M7 — GUI polish + release**: stream table, ACM timeline, per-MODCOD constellation, throughput; portable exe + first public release.
 
 ## 10. Testing
