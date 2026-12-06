@@ -8,6 +8,7 @@
 //! server). Recording goes out
 //! through [`IqFileWriter`].
 
+mod burst;
 pub mod decimate;
 pub mod file;
 pub mod net;

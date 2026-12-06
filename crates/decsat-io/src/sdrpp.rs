@@ -651,6 +651,9 @@ pub struct SdrppSource {
     rate: f64,
     /// Buffers still to be thrown away after a retune.
     skip: u32,
+    /// When samples came, and the sender's gaps: a read waits a gap out
+    /// rather than hand back silence ([`crate::burst`]).
+    burst: crate::burst::BurstClock,
     ended: bool,
 }
 
@@ -699,6 +702,7 @@ impl SdrppSource {
                 compression: settings.compression,
                 rate,
                 skip: 0,
+                burst: Default::default(),
                 ended: false,
             }),
             Err(e) => {
@@ -744,11 +748,17 @@ impl IqSource for SdrppSource {
                         baseband_to_iq(&body, out);
                     }
                     if !out.is_empty() {
+                        self.burst.data();
                         return Ok(out.len());
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    // Nothing yet: silence, so the engine gets its turn.
+                    // Between a flowing sender's bursts: wait on.
+                    if self.burst.waiting() {
+                        continue;
+                    }
+                    // Nothing yet, or the sender stopped: silence, so the
+                    // engine gets its turn.
                     out.resize(IDLE_SAMPLES, Iq::new(0.0, 0.0));
                     return Ok(out.len());
                 }

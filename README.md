@@ -34,7 +34,7 @@ identified each carrier without help.*
 | **DVB-CID** carrier ID | The modulator ID, position, telephone number and text |
 | **TDMA bursts**, the Intelsat 19 DAMA outbound | The burst layout, slots, frames and terminals; the call signalling |
 | **Satellite beacons** | Frequency, drift and C/N0; telemetry frames (IRIG 106, CCSDS) |
-| **Inmarsat** Classic Aero and GMR-2+ (IsatPhone) | ACARS, ADS-C and voice; sync and System Information |
+| **Inmarsat** Classic Aero, GMR-2+ (IsatPhone) and Inmarsat-C (STD-C) | ACARS, ADS-C and voice; sync and System Information; messages to ships and EGC broadcasts, with the text decoded (IA5, ITA2) or the message classified as binary or likely encrypted |
 | **QO-100 PSK beacon**, Barker-11 spread BPSK, NovelSat NS4 (eight QPSK modes) | Frames, text and BBFRAMEs |
 | **Other PSK, APSK and QAM carriers** | A symbol file and a text search |
 
@@ -105,7 +105,7 @@ the decoder in the side bar.
 | [Descramblers](docs/manual/descramblers.md) | The descrambler search after the FEC, and how to set a descrambler |
 | [TDMA](docs/manual/tdma.md) | TDMA bursts, the Intelsat 19 DAMA outbound |
 | [Beacons](docs/manual/beacons.md) | Satellite beacons and telemetry, the Ku-band beacon list, the QO-100 PSK beacon |
-| [Inmarsat](docs/manual/inmarsat.md) | GMR-2+ and Classic Aero |
+| [Inmarsat](docs/manual/inmarsat.md) | GMR-2+, Classic Aero and Inmarsat-C |
 | [Transmit](docs/manual/transmit.md) | The transmit panel and the `decsat-tx` application |
 | [Command line](docs/manual/cli.md) | Examples of `decsat` commands |
 | [Radios](docs/manual/radios.md) | HackRF One, Fobos SDR, Airspy, Pluto |

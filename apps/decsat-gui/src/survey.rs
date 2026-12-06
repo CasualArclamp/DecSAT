@@ -21,11 +21,25 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::carrier_caps::{self, Caps};
 
-/// Identify's answer is waited for this long, s.
-pub const IDENTIFY_SECS: f64 = 12.0;
+/// Identify's answer is waited for this long, s (past
+/// [`PROVISIONAL_WALL_SECS`], so a provisional one is taken first).
+pub const IDENTIFY_SECS: f64 = 20.0;
 /// A provisional answer (too short a listen to rule DVB-S2 out) is taken
-/// after this long, s.
-pub const PROVISIONAL_SECS: f64 = 6.0;
+/// once the VFO has heard this much signal, s (`VfoStatus::listened_s`:
+/// Identify's look at an Inmarsat-C TDM's unique word ends 8 s in, after
+/// the first look; at 6.5 s every TDM went to the Comtech decoder as the
+/// first look's plain BPSK/QPSK), or after [`PROVISIONAL_WALL_SECS`].
+/// The same as `scan`'s.
+pub const PROVISIONAL_SECS: f64 = decsat_engine::PROVISIONAL_LISTEN_S;
+/// Wall time after which a provisional answer is taken however little
+/// signal the VFO has heard (a loaded machine), s: well past
+/// [`PROVISIONAL_SECS`] of real time.
+pub const PROVISIONAL_WALL_SECS: f64 = 15.0;
+
+/// Whether a provisional answer is to be taken now, `t` s after asking.
+pub fn take_provisional(st: &decsat_engine::VfoStatus, t: f64) -> bool {
+    !st.provisional || st.listened_s > PROVISIONAL_SECS || t > PROVISIONAL_WALL_SECS
+}
 /// A carrier that has locked is watched this long more, s: what it carries
 /// shows.
 pub const DWELL_SECS: f64 = 6.0;
@@ -185,6 +199,8 @@ pub fn pick(ident: &Identification) -> Result<DecoderKind, Outcome> {
         Verdict::NotDvbS2 { hint } if decsat_engine::names_beacon(hint) => Ok(DecoderKind::Beacon),
         // An Inmarsat BGAN forward carrier (its bearer's unique word found).
         Verdict::NotDvbS2 { hint } if decsat_engine::names_bgan(hint) => Ok(DecoderKind::Bgan),
+        // An Inmarsat-C TDM (its unique word found).
+        Verdict::NotDvbS2 { hint } if decsat_engine::names_stdc(hint) => Ok(DecoderKind::Stdc),
         // A TDMA carrier's bursts: the burst analyser reads them.
         _ if ident.bursts.is_some() => Ok(DecoderKind::Tdma),
         // Bi-phase chips on their own: most likely one sideband of a
@@ -371,7 +387,7 @@ impl Survey {
                     let answer = st
                         .identification
                         .as_ref()
-                        .filter(|_| !st.provisional || t > PROVISIONAL_SECS);
+                        .filter(|_| take_provisional(st, t));
                     if let Some(id_) = answer {
                         p.ident = Some(id_.clone());
                         match pick(id_) {

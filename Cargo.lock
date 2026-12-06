@@ -763,11 +763,13 @@ dependencies = [
  "decsat-ip",
  "decsat-mod",
  "decsat-modem",
+ "decsat-stdc",
  "decsat-ts",
  "num-complex",
  "rayon",
  "rustfft",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -931,6 +933,15 @@ dependencies = [
  "eframe",
  "image",
  "winit",
+]
+
+[[package]]
+name = "decsat-stdc"
+version = "1.19.0"
+dependencies = [
+ "decsat-modem",
+ "flate2",
+ "serde",
 ]
 
 [[package]]

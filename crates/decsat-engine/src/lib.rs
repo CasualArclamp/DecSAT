@@ -25,6 +25,7 @@ pub mod radar;
 pub mod radio_mix;
 pub mod rf;
 pub mod spectrum;
+pub mod stdc;
 pub mod streams;
 pub mod superframe;
 pub mod tdma;
@@ -34,7 +35,7 @@ pub mod vfo;
 pub mod wireshark;
 pub mod zoom;
 
-pub use carriers::{Carrier, detect_carriers};
+pub use carriers::{Carrier, detect_carriers, detect_receiver_carriers};
 pub use cid::CidView;
 /// The Intelsat 19 DAMA outbound's receiver and what it shows.
 pub use decsat_bgan as bgan;
@@ -60,7 +61,7 @@ pub use fec::{
 pub use frontend::{Engine, EngineOptions, FrontStatus, STRONG_INPUT_DBFS, SourceState};
 pub use identify::{
     ConstellationGuess, Identification, RateSource, Verdict, identify, identify_in, names_beacon,
-    names_bgan, names_is19, names_is19_call, names_tpc,
+    names_bgan, names_is19, names_is19_call, names_stdc, names_tpc,
 };
 pub use programme::ProgrammeView;
 pub use psk::PskDemod;
@@ -68,7 +69,9 @@ pub use radar::RadarStageView;
 pub use spectrum::Spectrum;
 pub use streams::{StreamContent, StreamView};
 pub use tdma::{BurstMark, ChannelView as TdmaChannelView, TdmaView};
-pub use vfo::{CarrierState, DecoderKind, SignalMode, VfoId, VfoSettings, VfoStatus};
+pub use vfo::{
+    CarrierState, DecoderKind, PROVISIONAL_LISTEN_S, SignalMode, VfoId, VfoSettings, VfoStatus,
+};
 
 use decsat_core::{Iq, Metrics, Result, RxConfig};
 use decsat_io::IqSource;

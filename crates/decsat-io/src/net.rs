@@ -642,6 +642,9 @@ pub struct NetIqSource {
     scratch: Vec<Iq>,
     /// Buffers still to be thrown away after a retune.
     skip: u32,
+    /// When samples came, and the sender's gaps: a read waits a gap out
+    /// rather than hand back silence ([`crate::burst`]).
+    burst: crate::burst::BurstClock,
     ended: bool,
 }
 
@@ -759,6 +762,7 @@ impl NetIqSource {
             carry: Vec::new(),
             scratch: Vec::new(),
             skip: 0,
+            burst: Default::default(),
             ended: false,
         })
     }
@@ -825,11 +829,17 @@ impl IqSource for NetIqSource {
                     }
                     let _ = self.recycle.send(bytes);
                     if !out.is_empty() {
+                        self.burst.data();
                         return Ok(out.len());
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    // Nothing yet: silence, so the engine gets its turn.
+                    // Between a flowing sender's bursts: wait on.
+                    if self.burst.waiting() {
+                        continue;
+                    }
+                    // Nothing yet, or the sender stopped: silence, so the
+                    // engine gets its turn.
                     out.resize(IDLE_SAMPLES, Iq::new(0.0, 0.0));
                     return Ok(out.len());
                 }
@@ -1005,6 +1015,49 @@ mod tests {
         let bytes = [i32::MIN.to_le_bytes(), (1i32 << 30).to_le_bytes()].concat();
         NetSample::Cs32.convert(&bytes, &mut out, &mut scratch);
         assert_eq!(out, vec![Iq::new(-1.0, 0.5)]);
+    }
+
+    #[test]
+    fn no_silence_between_a_senders_bursts() {
+        // Bursts 300 ms apart, as rtl_tcp's 256 KB buffers come at low
+        // rates: the reads give the samples and nothing between them.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let bytes = cs16_ramp(900);
+        let send = bytes.clone();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            for c in send.chunks(1200) {
+                s.write_all(c).unwrap();
+                s.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let mut src =
+            NetIqSource::open(settings(NetMode::Connect, &addr, NetSample::Cs16)).unwrap();
+        let mut got = Vec::new();
+        let mut buf = Vec::new();
+        let mut started = false;
+        loop {
+            let k = src.read(&mut buf).unwrap();
+            if k == 0 {
+                break;
+            }
+            let silent = buf.iter().all(|s| s.norm_sqr() == 0.0);
+            // Silence before the first samples is allowed; none after.
+            if started {
+                assert!(!silent, "silence spliced in after {} samples", got.len());
+            }
+            if !silent || started {
+                started = true;
+                got.extend_from_slice(&buf);
+            }
+        }
+        server.join().unwrap();
+        assert_eq!(got.len(), 900);
+        for (i, s) in got.iter().enumerate() {
+            assert_eq!(*s, Iq::new(i as f32 / 32768.0, -(i as f32) / 32768.0));
+        }
     }
 
     #[test]

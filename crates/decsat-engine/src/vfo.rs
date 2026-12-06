@@ -149,10 +149,15 @@ pub enum DecoderKind {
     IqRecord,
     /// Zoomed spectrum and level only.
     Spectrum,
+    /// Inmarsat-C (STD-C) forward channel ([`crate::stdc`]): the NCS
+    /// common channel or an LES TDM, 1200 Bd BPSK, decoded to frames.
+    /// Last, so the variants before it keep their numbers on the remote
+    /// wire (postcard encodes a variant by its index).
+    Stdc,
 }
 
 impl DecoderKind {
-    pub const ALL: [DecoderKind; 35] = [
+    pub const ALL: [DecoderKind; 36] = [
         DecoderKind::Identify,
         DecoderKind::Dvbs2Ip,
         DecoderKind::Dvbs2Ts,
@@ -174,6 +179,7 @@ impl DecoderKind {
         DecoderKind::Bgan,
         DecoderKind::Aero,
         DecoderKind::Gmr2,
+        DecoderKind::Stdc,
         DecoderKind::PskSymbols,
         DecoderKind::Tdma,
         DecoderKind::ReturnPool,
@@ -219,6 +225,7 @@ impl DecoderKind {
             DecoderKind::Gmr2 => {
                 "Inmarsat GMR-2+ (IsatPhone) 50 kHz carrier → sync, System Information"
             }
+            DecoderKind::Stdc => "Inmarsat-C (STD-C) 1200 Bd TDM → frames",
             DecoderKind::PskSymbols => "Generic PSK → symbols (.bin) + code search",
             DecoderKind::Tdma => "TDMA bursts (layout, slots, terminals)",
             DecoderKind::ReturnPool => "Return pool (Mx-DMA / MF-TDMA: layout, frame, outbound)",
@@ -261,6 +268,7 @@ impl DecoderKind {
             DecoderKind::Bgan => "bgan",
             DecoderKind::Aero => "aero",
             DecoderKind::Gmr2 => "gmr2",
+            DecoderKind::Stdc => "stdc",
             DecoderKind::PskSymbols => "psk",
             DecoderKind::Tdma => "tdma",
             DecoderKind::ReturnPool => "return-pool",
@@ -387,6 +395,7 @@ impl DecoderKind {
                 | DecoderKind::Bgan
                 | DecoderKind::Aero
                 | DecoderKind::Gmr2
+                | DecoderKind::Stdc
         )
     }
 
@@ -413,6 +422,7 @@ impl DecoderKind {
             DecoderKind::Bgan => "BGAN",
             DecoderKind::Aero => "AERO",
             DecoderKind::Gmr2 => "GMR2",
+            DecoderKind::Stdc => "STDC",
             DecoderKind::PskSymbols => "PSK",
             DecoderKind::Tdma => "TDMA",
             DecoderKind::ReturnPool => "POOL",
@@ -765,6 +775,10 @@ pub struct VfoStatus {
     /// Identify's last answer came from too short a listen to rule DVB-S2
     /// out at the symbol rate it found; a longer listen is under way.
     pub provisional: bool,
+    /// Signal Identify has heard since the VFO started or was retuned, s:
+    /// a provisional answer is waited for in signal time, not wall time
+    /// (a scan or a loaded machine runs slower or faster than real time).
+    pub listened_s: f64,
     pub lock: Option<LockState>,
     pub frames: u64,
     pub lock_losses: u64,
@@ -813,6 +827,8 @@ pub struct VfoStatus {
     pub aero: Option<crate::aero::AeroView>,
     /// Inmarsat GMR-2+: the beam, frame number and System Information.
     pub gmr2: Option<crate::gmr2::Gmr2View>,
+    /// Inmarsat-C: the carrier, its frames and the log.
+    pub stdc: Option<crate::stdc::StdcView>,
 }
 
 /// A running demodulator's carrier loop, for display.
@@ -1127,8 +1143,22 @@ pub(crate) fn spawn(
 /// decided afterwards, from the symbol rate it measured; the demodulators
 /// only need the symbol rate from it, and find frames themselves.
 fn first_look(out_rate: f64) -> usize {
-    ((out_rate * 0.6) as usize).clamp((out_rate * 2.0).min(300_000.0) as usize, 2_000_000)
+    ((out_rate * 0.6) as usize).clamp(
+        (out_rate * FIRST_LOOK_MAX_S).min(300_000.0) as usize,
+        2_000_000,
+    )
 }
+
+/// The longest first look, s of signal ([`first_look`]).
+const FIRST_LOOK_MAX_S: f64 = 2.0;
+
+/// Signal an Identify VFO has heard, s ([`VfoStatus::listened_s`]), before
+/// whoever waits on it (`scan`, the GUI's survey and a click's auto-pick)
+/// takes a provisional answer: the first look and the Inmarsat-C look after
+/// it have ended by then, with half a second to spare. Taken sooner, a TDM
+/// is the first look's plain BPSK/QPSK, which goes to the Comtech decoder
+/// (the GUI took it at 6.5 s, the STD-C look ending at 8 s).
+pub const PROVISIONAL_LISTEN_S: f64 = FIRST_LOOK_MAX_S + STDC_LISTEN_S + 0.5;
 
 /// Samples holding two of the longest PLFRAMEs at `rs`, with margin — what it
 /// takes to see one header confirmed on its frame grid wherever in the frame
@@ -1136,6 +1166,19 @@ fn first_look(out_rate: f64) -> usize {
 fn enough_frames(out_rate: f64, rs: f64) -> usize {
     let symbols = 2.2 * decsat_frame::MAX_PLFRAME_LEN as f64;
     (symbols * out_rate / rs) as usize
+}
+
+// A carrier at Inmarsat-C's 1200 Bd not named by the first look is
+// looked at again after [`crate::identify::STDC_LISTEN_S`] of signal,
+// before the long listen for frame headers (two of DVB-S2's longest
+// frames, about 61 s at 1200 Bd), which came too late for a scan of a
+// 2.4 MS/s capture.
+use crate::identify::STDC_LISTEN_S;
+
+/// Whether `rs` is Inmarsat-C's symbol rate or a multiple Identify takes
+/// for it, as its unique-word test does.
+fn stdc_rate(rs: f64) -> bool {
+    crate::identify::stdc_rate_or_multiple(rs)
 }
 
 /// Pause between Identify checks once it has a confident answer.
@@ -1150,6 +1193,8 @@ enum Decoder {
         target: usize,
         /// The last result came from too short a listen to rule DVB-S2 out.
         provisional: bool,
+        /// Samples gathered since the decoder started.
+        heard: usize,
         /// Demodulating live between identifications.
         live: Option<LiveView>,
     },
@@ -1206,6 +1251,8 @@ enum Decoder {
     Aero(Box<crate::aero::AeroSession>),
     /// Inmarsat GMR-2+: the 50 kHz forward control carrier.
     Gmr2(Box<crate::gmr2::Gmr2Session>),
+    /// Inmarsat-C: an NCS common channel or LES TDM.
+    Stdc(Box<crate::stdc::StdcSession>),
     /// A satellite beacon: the receiver, and its files while recording.
     Beacon {
         rx: Box<crate::beacon::BeaconRx>,
@@ -1557,6 +1604,7 @@ impl Worker {
                 rest_until: None,
                 target: first_look(ddc.out_rate()),
                 provisional: false,
+                heard: 0,
                 live: None,
             },
             DecoderKind::Spectrum => Decoder::Spectrum,
@@ -1626,6 +1674,9 @@ impl Worker {
             ))),
             DecoderKind::Gmr2 => {
                 Decoder::Gmr2(Box::new(crate::gmr2::Gmr2Session::new(ddc.out_rate())))
+            }
+            DecoderKind::Stdc => {
+                Decoder::Stdc(Box::new(crate::stdc::StdcSession::new(ddc.out_rate())))
             }
             DecoderKind::Aero => Decoder::Aero(Box::new(crate::aero::AeroSession::new(
                 ddc.out_rate(),
@@ -2032,6 +2083,7 @@ impl Worker {
                 rest_until,
                 target,
                 provisional,
+                heard,
                 live,
             } => {
                 // Between identifications the last result drives a live
@@ -2057,10 +2109,47 @@ impl Worker {
                     return;
                 }
                 buf.extend_from_slice(&self.bb);
+                *heard += self.bb.len();
                 if buf.len() >= *target {
                     let id = identify_in(buf, out_rate, Some(self.settings.bandwidth_hz));
-                    let is_s2 = matches!(id.verdict, Verdict::DvbS2(_));
-                    let needed = id.symbol_rate.map(|rs| enough_frames(out_rate, rs));
+                    // DVB-S2, or an Inmarsat-C TDM by its unique word: sure
+                    // already, no longer listen needed.
+                    // At 1200 Bd, the unique-word test's listen first.
+                    let stdc_n = (STDC_LISTEN_S * out_rate) as usize;
+                    // DVB-S2 found at 1200 Bd in a look too short for the
+                    // unique word is looked at again (live, a TDM's 1.6 s
+                    // once read DVB-S2 32APSK).
+                    let is_s2 = match &id.verdict {
+                        Verdict::DvbS2(_) => {
+                            !(id.symbol_rate.is_some_and(stdc_rate) && buf.len() < stdc_n)
+                        }
+                        Verdict::NotDvbS2 { hint } => crate::names_stdc(hint),
+                        _ => false,
+                    };
+                    // A beacon's rate is its telemetry's: a look for the
+                    // unique word, but no listen for frame headers.
+                    // "More than one carrier" in a narrow VFO from a short
+                    // look: a TDM beside a line may be named at 6 s.
+                    // A beacon in a narrow VFO that may be a TDM under a
+                    // line: looked at again at 6 s (its rate stays none).
+                    let several = (matches!(&id.verdict, Verdict::NotDvbS2 { hint }
+                        if hint == crate::identify::SEVERAL_CARRIERS)
+                        && crate::identify::stdc_narrow_vfo(self.settings.bandwidth_hz)
+                        || id.stdc_look_again)
+                        && buf.len() < stdc_n;
+                    let needed = if several { Some(stdc_n) } else { None }.or_else(|| {
+                        id.symbol_rate.and_then(|rs| {
+                            if crate::identify::stdc_candidate(Some(rs), self.settings.bandwidth_hz)
+                                && buf.len() < stdc_n
+                            {
+                                Some(stdc_n)
+                            } else if id.beacon.is_some() {
+                                None
+                            } else {
+                                Some(enough_frames(out_rate, rs))
+                            }
+                        })
+                    });
                     match needed {
                         // Not DVB-S2, but the listen was too short to see two
                         // frames at this symbol rate: say so, and listen longer
@@ -2460,6 +2549,17 @@ impl Worker {
                 }
             }
             Decoder::Gmr2(g) => g.push(&self.bb),
+            Decoder::Stdc(c) => {
+                let tag = format!(
+                    "{}-{}",
+                    self.settings.name.replace(' ', "_"),
+                    crate::rf::freq_tag(self.settings.offset_hz)
+                );
+                c.set_recording(self.settings.record, &self.settings.record_dir, &tag);
+                c.push(&self.bb);
+                // The session reads the frames' packets itself.
+                c.take_frames();
+            }
             Decoder::Aero(a) => {
                 let tag = format!(
                     "{}-{}",
@@ -2680,6 +2780,7 @@ impl Worker {
         st.modcods = self.modcods.clone();
         st.last_modcod = self.last_modcod;
         st.progress = 0.0;
+        st.listened_s = 0.0;
         st.lock = None;
         st.recording = None;
         st.recording_active = false;
@@ -2691,17 +2792,20 @@ impl Worker {
         st.bgan = None;
         st.aero = None;
         st.gmr2 = None;
+        st.stdc = None;
 
         match &self.decoder {
             Decoder::Identify {
                 buf,
                 target,
                 provisional,
+                heard,
                 live,
                 ..
             } => {
                 st.progress = buf.len() as f32 / (*target).max(1) as f32;
                 st.provisional = *provisional;
+                st.listened_s = *heard as f64 / out_rate;
                 st.message = match &self.identification {
                     Some(id) if *provisional => format!(
                         "{} — provisional: listening longer for frame headers",
@@ -2939,6 +3043,18 @@ impl Worker {
                 st.scatter = v.scatter.clone();
                 st.symbol_rate = Some(crate::gmr2::BIT_RATE / 2.0);
                 st.gmr2 = Some(v);
+            }
+            Decoder::Stdc(c) => {
+                let v = c.view();
+                st.message = v.message.clone();
+                st.scatter = v.scatter.clone();
+                st.symbol_rate = Some(decsat_stdc::SYMBOL_RATE);
+                st.frames = v.frames;
+                if let Some((p, n)) = &v.recording {
+                    st.recording = Some((p.clone(), *n));
+                    st.recording_active = true;
+                }
+                st.stdc = Some(v);
             }
             Decoder::Aero(a) => {
                 let mut v = a.view();
@@ -3787,6 +3903,18 @@ mod tests {
     use super::*;
     use decsat_fec::Constellation;
     use decsat_mod::Shaper;
+
+    /// A first look is never longer than `PROVISIONAL_LISTEN_S` counts it,
+    /// whatever the VFO's rate: a provisional answer is not taken before
+    /// the Inmarsat-C look has ended.
+    #[test]
+    fn provisional_wait_covers_the_first_and_stdc_looks() {
+        for rate in [2_000.0, 9_600.0, 48_000.0, 150_000.0, 1.2e6, 2.4e6, 20e6] {
+            let s = first_look(rate) as f64 / rate;
+            assert!(s <= FIRST_LOOK_MAX_S + 1e-9, "{rate}: {s}");
+        }
+        assert!(PROVISIONAL_LISTEN_S > FIRST_LOOK_MAX_S + STDC_LISTEN_S);
+    }
 
     /// The CDM type-found model on a TPC 2964 carrier: Identify's unique
     /// word picks TPC 2964, the code locks, and HDLC carrying IP (no

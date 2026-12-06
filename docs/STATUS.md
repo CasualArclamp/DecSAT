@@ -3127,8 +3127,9 @@ at once". Toolbar **Survey…** opens `survey.rs`'s window: ▶ snapshots the
 front end's clean carriers in the whole span (by frequency) and tries them
 `parallel` at a time (1–4, default 2), each on a VFO of its own named
 "Survey <MHz>" (voice not played, nothing recorded, kept out of the saved
-session, made without taking the selection). Identify first (12 s; a
-provisional answer taken after 6 s), then the decoder for what it is
+session, made without taking the selection). Identify first (20 s; a
+provisional answer taken after 8.5 s of signal, or 15 s of wall time),
+then the decoder for what it is
 (`pick`: DVB-S2 → GSE/IP; TPC 2964, FastLink, DVB-S-like or plain
 BPSK/QPSK → the Comtech type-found model; bursts, 8PSK and the rest → "no
 decoder"), given `give_up_secs` (default 40) to lock — DVB-S2 frames
@@ -3310,7 +3311,7 @@ you make it the 'auto mode' like the survey doing a scan then choosing the
 right mode". A click on a detected carrier's bracket (the green rate
 label above it) now sends `Action::Claim`: the VFO, sized as before, starts
 on Identify and `auto_pick.rs` watches it — once Identify answers (for the
-offset the VFO is at; a provisional answer after the survey's 6 s; 30 s
+offset the VFO is at; a provisional answer when the survey takes one; 30 s
 before it gives up and leaves it on Identify) the survey's `pick` chooses
 the decoder (DVB-S2 → GSE/IP; TPC 2964, FastLink, DVB-S-like, plain
 BPSK/QPSK → the Comtech type-found model), set on Identify's centre and
@@ -6566,3 +6567,77 @@ period 2223".
   VersaFEC QPSK (0.533 to 0.803, blocks of 2k to 4.1k bits) is possibly
   the same frame with QPSK symbols, but no capture exists and Comtech
   publishes no code or frame. A QPSK decoder is thus not possible yet.
+
+## Inmarsat-C (STD-C) (2026-12-04 to 2026-12-05)
+
+Asked for: decode Inmarsat-C messages, detect encrypted content, decode
+ITA2 and any other encoding, and find the carriers without help. Plan and
+findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
+
+- **Frame layer** (`decsat-stdc::frame`): unique word, descrambler,
+  deinterleaver, K = 7 Viterbi (the same code as `decsat-modem::conv`),
+  each row's polarity set right. Every frame of the 2026-11-11 recordings
+  decodes (SatDump got 3 of about 10 on LES 112).
+- **Demodulator** (`decsat-engine::stdc`, `--decoder stdc`): carrier from
+  the squared spectrum, then `PskDemod` at 1200 Bd with a narrow loop.
+  Live from rtl_tcp on the NCS and LES 112.
+- **Live check, 90 minutes (2026-12-05):** the NCS and 14 LES TDMs
+  against SatDump. Fixed: multiframe packets (their own checksum is not
+  sent; every EGC packet crossing a frame had been lost), ITA2
+  Announcements' last count (characters, not bytes), and damage in fades
+  taken for data (frame numbers, station names and packets with no
+  checksum not after good ones). After: every EGC broadcast whole, every
+  AOR-E frame and packet good, SatDump reading no clean frame we missed.
+- **Frames at the ends:** the frame a stream starts or ends inside is
+  decoded from the part that came (at least 60 %), the rest as erasures,
+  if its frame number fits; on a live 10-minute cut, one more frame at
+  each end of every carrier, every packet's checksum good.
+- **Detection:** Identify names a carrier by its unique word at 1200 Bd,
+  with a second look after 6 s of signal. All 16 Inmarsat-C carriers of a
+  live 2.4 MS/s capture (the NCS and 15 LES TDMs) named in 3 of 3 scans;
+  `scan --decode --only stdc` decodes them at once. `scan` reads a whole
+  capture for its carrier list (it had looked at 2 s, wherever the fast
+  reading was, and missed four weak TDMs and the part-time LES 105), and
+  hears a part-time carrier again where it was on. A carrier's rate in
+  the list is held to its occupied width (a noisy fine spectrum had put
+  LES 101 at 21 kS/s, its Identify VFO then too wide).
+- **A click on a TDM went to the Comtech decoder:** the GUI's click
+  auto-pick and survey took a provisional answer after 6.5 s of signal,
+  `scan` after 8 s, and the second look ends 8 s in (a first look of up
+  to 2 s, then 6 s). At 6.5 s every TDM was the first look's "QPSK,
+  K = 2", plain QPSK to `pick`. All three now wait for
+  `decsat_engine::PROVISIONAL_LISTEN_S` (8.5 s); the GUI's wall-time
+  fallback is 15 s, the survey's Identify limit 20 s. On both live
+  captures (1.8 and 2.4 MS/s) every TDM a click lands on is named. Of the
+  other carriers, only slow ones' answers can change; of three, one now
+  goes to the burst analyser ("16APSK in bursts", before "modulated", no
+  decoder).
+- **Outside the decoder** (checked against `main` for anything made
+  worse): the network and SDR++ sources had handed the engine silence
+  whenever 100 ms passed with no data, which rtl_tcp's bursts set off
+  between nearly every pair; they now wait 1.5 times the sender's longest
+  recent gap (0.25–1 s). The unique-word test turns down a carrier at
+  600 Bd or slower (2–5 Aero P channels at 1545.3 MHz had been named
+  TDMs). Sidelobes are folded only into carriers of 10 kS/s or slower,
+  within 4 of their rates, and gqrx's DC notch filled only in the
+  receiver's band. `DecoderKind::Stdc` is last on the remote wire, which
+  is `PROTO` 5: a client and server must both be this version.
+- **Packets** (`decsat-stdc::packet`): every type in words with its
+  checksum; the card; Record writes `.frm` (SatDump's layout) and JSON
+  Lines.
+- **Messages and EGC** (`decsat-stdc::message`): per LES and channel, with
+  gaps and duplicates; closed by the NCS's Announcement (shared between
+  VFOs) or after 6 frames; single- and double-header EGC; nothing lost at
+  the end of a stream.
+- **Content** (`decsat-stdc::content`): file signatures, IA5 with its
+  parity, UTF-8, Latin-1, ITA2 in 40 packings scored against English,
+  base64 inside text, and entropy against random bytes of the same length
+  ("likely encrypted or compressed"). LES 112 and LES 21 send ITA2, least
+  significant bit first (LES 112's "H0I" is ITA2 for "\nNL "). No random
+  message of 3000 at each of seven lengths reads as ITA2.
+- **Not done:** distress alerts and position reports (no public format);
+  the presentation codes are shown, not used; following an announcement
+  to another carrier (a VFO on each is simpler).
+- **Flaky tests seen, not from this work:** `decsat-bgan` `tests/e2e.rs`
+  when its tests run together, and `decsat-engine`
+  `tx::tests::a_file_is_written_in_real_time` under load. Both pass alone.
