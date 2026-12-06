@@ -3127,8 +3127,9 @@ at once". Toolbar **Survey…** opens `survey.rs`'s window: ▶ snapshots the
 front end's clean carriers in the whole span (by frequency) and tries them
 `parallel` at a time (1–4, default 2), each on a VFO of its own named
 "Survey <MHz>" (voice not played, nothing recorded, kept out of the saved
-session, made without taking the selection). Identify first (12 s; a
-provisional answer taken after 6 s), then the decoder for what it is
+session, made without taking the selection). Identify first (20 s; a
+provisional answer taken after 8.5 s of signal, or 15 s of wall time),
+then the decoder for what it is
 (`pick`: DVB-S2 → GSE/IP; TPC 2964, FastLink, DVB-S-like or plain
 BPSK/QPSK → the Comtech type-found model; bursts, 8PSK and the rest → "no
 decoder"), given `give_up_secs` (default 40) to lock — DVB-S2 frames
@@ -3310,7 +3311,7 @@ you make it the 'auto mode' like the survey doing a scan then choosing the
 right mode". A click on a detected carrier's bracket (the green rate
 label above it) now sends `Action::Claim`: the VFO, sized as before, starts
 on Identify and `auto_pick.rs` watches it — once Identify answers (for the
-offset the VFO is at; a provisional answer after the survey's 6 s; 30 s
+offset the VFO is at; a provisional answer when the survey takes one; 30 s
 before it gives up and leaves it on Identify) the survey's `pick` chooses
 the decoder (DVB-S2 → GSE/IP; TPC 2964, FastLink, DVB-S-like, plain
 BPSK/QPSK → the Comtech type-found model), set on Identify's centre and
@@ -6600,6 +6601,17 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
   hears a part-time carrier again where it was on. A carrier's rate in
   the list is held to its occupied width (a noisy fine spectrum had put
   LES 101 at 21 kS/s, its Identify VFO then too wide).
+- **A click on a TDM went to the Comtech decoder:** the GUI's click
+  auto-pick and survey took a provisional answer after 6.5 s of signal,
+  `scan` after 8 s, and the second look ends 8 s in (a first look of up
+  to 2 s, then 6 s). At 6.5 s every TDM was the first look's "QPSK,
+  K = 2", plain QPSK to `pick`. All three now wait for
+  `decsat_engine::PROVISIONAL_LISTEN_S` (8.5 s); the GUI's wall-time
+  fallback is 15 s, the survey's Identify limit 20 s. On both live
+  captures (1.8 and 2.4 MS/s) every TDM a click lands on is named. Of the
+  other carriers, only slow ones' answers can change; of three, one now
+  goes to the burst analyser ("16APSK in bursts", before "modulated", no
+  decoder).
 - **Packets** (`decsat-stdc::packet`): every type in words with its
   checksum; the card; Record writes `.frm` (SatDump's layout) and JSON
   Lines.

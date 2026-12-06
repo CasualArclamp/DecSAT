@@ -1087,8 +1087,8 @@ fn carriers_seen_twice(takes: &[Vec<decsat_engine::Carrier>]) -> Vec<decsat_engi
 }
 
 /// How much signal a VFO hears, s, before `scan` takes a provisional
-/// answer instead of waiting for Identify's longer listen.
-const SCAN_PROVISIONAL_S: f64 = 8.0;
+/// answer instead of waiting for Identify's longer listen (as the GUI).
+const SCAN_PROVISIONAL_S: f64 = decsat_engine::PROVISIONAL_LISTEN_S;
 /// The most a part-time carrier's second listen takes.
 const SCAN_AGAIN_WALL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Wall time after which a scan takes a provisional answer anyway (before

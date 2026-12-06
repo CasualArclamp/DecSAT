@@ -68,7 +68,9 @@ pub use radar::RadarStageView;
 pub use spectrum::Spectrum;
 pub use streams::{StreamContent, StreamView};
 pub use tdma::{BurstMark, ChannelView as TdmaChannelView, TdmaView};
-pub use vfo::{CarrierState, DecoderKind, SignalMode, VfoId, VfoSettings, VfoStatus};
+pub use vfo::{
+    CarrierState, DecoderKind, PROVISIONAL_LISTEN_S, SignalMode, VfoId, VfoSettings, VfoStatus,
+};
 
 use decsat_core::{Iq, Metrics, Result, RxConfig};
 use decsat_io::IqSource;

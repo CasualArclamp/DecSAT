@@ -1136,8 +1136,22 @@ pub(crate) fn spawn(
 /// decided afterwards, from the symbol rate it measured; the demodulators
 /// only need the symbol rate from it, and find frames themselves.
 fn first_look(out_rate: f64) -> usize {
-    ((out_rate * 0.6) as usize).clamp((out_rate * 2.0).min(300_000.0) as usize, 2_000_000)
+    ((out_rate * 0.6) as usize).clamp(
+        (out_rate * FIRST_LOOK_MAX_S).min(300_000.0) as usize,
+        2_000_000,
+    )
 }
+
+/// The longest first look, s of signal ([`first_look`]).
+const FIRST_LOOK_MAX_S: f64 = 2.0;
+
+/// Signal an Identify VFO has heard, s ([`VfoStatus::listened_s`]), before
+/// whoever waits on it (`scan`, the GUI's survey and a click's auto-pick)
+/// takes a provisional answer: the first look and the Inmarsat-C look after
+/// it have ended by then, with half a second to spare. Taken sooner, a TDM
+/// is the first look's plain BPSK/QPSK, which goes to the Comtech decoder
+/// (the GUI took it at 6.5 s, the STD-C look ending at 8 s).
+pub const PROVISIONAL_LISTEN_S: f64 = FIRST_LOOK_MAX_S + STDC_LISTEN_S + 0.5;
 
 /// Samples holding two of the longest PLFRAMEs at `rs`, with margin — what it
 /// takes to see one header confirmed on its frame grid wherever in the frame
@@ -3879,6 +3893,18 @@ mod tests {
     use super::*;
     use decsat_fec::Constellation;
     use decsat_mod::Shaper;
+
+    /// A first look is never longer than `PROVISIONAL_LISTEN_S` counts it,
+    /// whatever the VFO's rate: a provisional answer is not taken before
+    /// the Inmarsat-C look has ended.
+    #[test]
+    fn provisional_wait_covers_the_first_and_stdc_looks() {
+        for rate in [2_000.0, 9_600.0, 48_000.0, 150_000.0, 1.2e6, 2.4e6, 20e6] {
+            let s = first_look(rate) as f64 / rate;
+            assert!(s <= FIRST_LOOK_MAX_S + 1e-9, "{rate}: {s}");
+        }
+        assert!(PROVISIONAL_LISTEN_S > FIRST_LOOK_MAX_S + STDC_LISTEN_S);
+    }
 
     /// The CDM type-found model on a TPC 2964 carrier: Identify's unique
     /// word picks TPC 2964, the code locks, and HDLC carrying IP (no

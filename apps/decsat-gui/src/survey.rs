@@ -21,16 +21,20 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::carrier_caps::{self, Caps};
 
-/// Identify's answer is waited for this long, s.
-pub const IDENTIFY_SECS: f64 = 12.0;
+/// Identify's answer is waited for this long, s (past
+/// [`PROVISIONAL_WALL_SECS`], so a provisional one is taken first).
+pub const IDENTIFY_SECS: f64 = 20.0;
 /// A provisional answer (too short a listen to rule DVB-S2 out) is taken
 /// once the VFO has heard this much signal, s (`VfoStatus::listened_s`:
-/// Identify's look at an Inmarsat-C TDM's unique word comes at 6 s of
-/// signal, which a wall clock raced), or after [`PROVISIONAL_WALL_SECS`].
-pub const PROVISIONAL_SECS: f64 = 6.5;
+/// Identify's look at an Inmarsat-C TDM's unique word ends 8 s in, after
+/// the first look; at 6.5 s every TDM went to the Comtech decoder as the
+/// first look's plain BPSK/QPSK), or after [`PROVISIONAL_WALL_SECS`].
+/// The same as `scan`'s.
+pub const PROVISIONAL_SECS: f64 = decsat_engine::PROVISIONAL_LISTEN_S;
 /// Wall time after which a provisional answer is taken however little
-/// signal the VFO has heard (a loaded machine), s.
-pub const PROVISIONAL_WALL_SECS: f64 = 10.0;
+/// signal the VFO has heard (a loaded machine), s: well past
+/// [`PROVISIONAL_SECS`] of real time.
+pub const PROVISIONAL_WALL_SECS: f64 = 15.0;
 
 /// Whether a provisional answer is to be taken now, `t` s after asking.
 pub fn take_provisional(st: &decsat_engine::VfoStatus, t: f64) -> bool {
