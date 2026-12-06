@@ -3903,7 +3903,7 @@ mod tests {
             let s = first_look(rate) as f64 / rate;
             assert!(s <= FIRST_LOOK_MAX_S + 1e-9, "{rate}: {s}");
         }
-        assert!(PROVISIONAL_LISTEN_S > FIRST_LOOK_MAX_S + STDC_LISTEN_S);
+        const { assert!(PROVISIONAL_LISTEN_S > FIRST_LOOK_MAX_S + STDC_LISTEN_S) };
     }
 
     /// The CDM type-found model on a TPC 2964 carrier: Identify's unique

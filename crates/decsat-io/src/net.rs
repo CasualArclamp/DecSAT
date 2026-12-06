@@ -401,12 +401,21 @@ impl Reader {
 
     fn run(mut self) {
         let first = std::mem::take(&mut self.first);
-        if !first.is_empty() && !self.send(first) {
-            return;
-        }
         let socket = std::mem::replace(&mut self.socket, Socket::Udp(dummy_udp()));
+        // The bytes the rtl_tcp check read start the stream's first buffer:
+        // sent alone, the rest of that burst followed a poll later, which
+        // the burst clock took for a gap between bursts and cut its wait
+        // short of the sender's real gaps.
+        let first = if matches!(socket, Socket::Tcp(_)) {
+            first
+        } else {
+            if !first.is_empty() && !self.send(first) {
+                return;
+            }
+            Vec::new()
+        };
         let result = match socket {
-            Socket::Tcp(s) => self.stream(s).map(|_| ()),
+            Socket::Tcp(s) => self.stream(s, first).map(|_| ()),
             Socket::Listen(l) => self.listen(l),
             Socket::Udp(u) => self.udp(u),
         };
@@ -427,9 +436,12 @@ impl Reader {
     /// returns about one, so each buffer is filled to `chunk` before it goes:
     /// a block per packet swamped the decoders' queues. A pause sends what
     /// there is.
-    fn stream(&self, mut s: TcpStream) -> Result<bool> {
+    /// `first`: bytes already read from it, sent at the head of the first
+    /// buffer.
+    fn stream(&self, mut s: TcpStream, first: Vec<u8>) -> Result<bool> {
         s.set_read_timeout(Some(POLL)).map_err(net_err)?;
         let mut buf = self.buffer();
+        buf.extend_from_slice(&first);
         loop {
             if self.stopping() {
                 return Ok(true);
@@ -482,7 +494,7 @@ impl Reader {
                     // non-blocking mode (they do on Windows).
                     s.set_nonblocking(false).map_err(net_err)?;
                     self.shared.set_state(format!("connected from {peer}"));
-                    if self.stream(s)? {
+                    if self.stream(s, Vec::new())? {
                         return Ok(());
                     }
                     self.shared
