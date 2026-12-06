@@ -10,7 +10,7 @@ This page describes the burst decoders. [Back to the README](../../README.md).
 - *Signal: SCPC* is a continuous carrier. It uses Identify, the modem
   decoders, the DVB decoders and the generic PSK decoder. A burst on such
   a carrier is interference.
-- *Signal: TDMA* is a carrier on which terminals transmit in turns. It
+- *Signal: TDMA* is a carrier on which terminals transmit in sequence. It
   uses the burst analyser.
 
 The decoder list of the VFO agrees with this setting. *New VFOs run* has
@@ -20,7 +20,7 @@ The waterfall finds the two types separately:
 
 - Green brackets show continuous carriers. DecSAT finds them from the
   averaged spectrum.
-- **Violet dashed brackets** show bands in which the power comes and goes.
+- **Violet dashed brackets** show bands in which the power goes on and off.
   DecSAT finds them from the variation of each bin from frame to frame.
 - A grey dashed bracket shows Bluetooth that leaks into the IF of the
   HackRF (see *HackRF One*). It is not from the satellite.
@@ -44,12 +44,12 @@ The decoder finds each carrier in the VFO as follows:
 
 - It finds the carriers from a peak hold of the spectrum. Thus it waits
   (20 s maximum) for a slow return that sends one burst each few seconds.
-- It looks again each 5 s. Thus a carrier that starts later is added. The
+- It looks again each 5 s. Thus it adds a carrier that starts later. The
   decoder decodes the earlier bursts of that carrier from the samples that
   it kept.
 - Each carrier gets its own down-converter and matched filter.
 - The centre and the symbol rate of a carrier come only from its bursts.
-  The rate is the rate at which the bursts demodulate cleanly. The decoder
+  The rate is the rate at which the bursts demodulate correctly. The decoder
   examines it burst by burst. Thus the decoder usually reads a slow
   carrier from its first one or two bursts.
 - The decoder divides the work between some blocks. Thus a full group
@@ -135,7 +135,7 @@ To decode an outbound:
 The decoder does these steps:
 
 - **Carrier.** The decoder centres the carrier and locks it as QPSK at
-  102.4 kBd. A blind look reads the carrier as BPSK. The cause is the
+  102.4 kBd. A blind analysis reads the carrier as BPSK. The cause is the
   pilots, one each 16 symbols, which put lines in the squared spectrum.
 - **Frames.** A frame has 40 112 symbols (0.39 s). The decoder finds the
   frames by their 176-symbol sync word and reads them in the correct
@@ -162,7 +162,7 @@ The decoder does these steps:
 
 The two assignments go out on the outbounds that serve the two terminals.
 Thus a VFO on each outbound sees the two ends. An ack from a terminal in a
-call tells you which end the terminal is. The network acks a called
+call shows which end the terminal is. The network acks a called
 terminal when it answers.
 
 The **Calls** table shows the ends and the channels of each call together.
@@ -180,7 +180,7 @@ channel. On the recording, channel 0 was at 12 335.436 GHz (LNB
 10 599.955 MHz). The first calls used this pair. The next pair up was
 channels 2 and 3, and so on.
 
-**● Record** writes every packet to
+**● Record** writes each packet to
 `decsat-<VFO>-<RF>MHz-is19-<time>.csv`, one packet on each line. A line
 has the time, kind, type, length, terminal, flags, call end, call
 reference, send channel, receive channel and hex.
@@ -192,8 +192,8 @@ The decoder does not read these items:
 - The rate-⅔ code. The information bits are sufficiently clean as sent.
 - The voice of the calls. It is encrypted.
 
-The decoder was worked out from one recording. `docs/STATUS.md`
-(2026-10-15) tells you how it was found.
+The decoder comes from one recording. `docs/STATUS.md` (2026-10-15)
+describes the procedure.
 
 ```bash
 decsat decode capture_4Msps.cs8 --decoder is19 --offset -803.8e3 --bandwidth 125e3 --out dir

@@ -17,16 +17,16 @@ format from the file name when the name contains them. The recordings of
 gqrx, SDR++ and DecSAT have such names. For other files, set these values
 under *Raw IQ files* in the File menu. Then push **⟳ Apply**.
 
-DecSAT gives each recording a name that contains its RF frequency, e.g.
-`decsat-ASA245_LHI-BN-12346.0340MHz-…`. This applies to recordings of IQ,
+DecSAT gives each recording a name that contains its RF frequency, for
+example `decsat-ASA245_LHI-BN-12346.0340MHz-…`. This applies to recordings of IQ,
 symbols, modem data, PCAP, TS and voice. The RF frequency is the frequency
 of the radio plus the LNB LO and the LO trim. When you open an IQ recording
 again, DecSAT takes the centre frequency from the name.
 
-Sometimes the RF is not known (no LO is set, or a file has no centre
-frequency). Then the name contains the offset of the VFO from the centre of
-the band (`+5236688Hz`). Recordings from versions before 0.8.1 also have
-such names.
+Sometimes DecSAT does not know the RF (you set no LO, or a file has no
+centre frequency). Then the name contains the offset of the VFO from the
+centre of the band (`+5236688Hz`). Recordings from versions before 0.8.1
+also have such names.
 
 On the waterfall:
 
@@ -38,7 +38,7 @@ On the waterfall:
 | **double-click** | Put a VFO there |
 | **click a green bracket** | Claim a detected carrier with a VFO of the correct width. The VFO uses the decoder that DecSAT knows the carrier needs. If DecSAT does not know, it finds the decoder as the Survey does (Identify, then DVB-S2 or the Comtech *type found*) |
 | **shift-click a green bracket** | Claim the carrier with the decoder that *New VFOs run* gives |
-| **click a violet dashed bracket** | Make a TDMA VFO across a band whose power comes and goes. A grey dashed bracket is Bluetooth that leaks into the HackRF, not the satellite |
+| **click a violet dashed bracket** | Make a TDMA VFO across a band that has intermittent power. A grey dashed bracket is Bluetooth that leaks into the HackRF, not the satellite |
 | **drag a VFO** / **its edge** | Move the VFO / change its width |
 | **click** (VFO selected) | Tune the VFO to that frequency |
 | **✕** on a VFO's label, or **Delete** | Remove the VFO |
@@ -70,8 +70,9 @@ A DVB-S, S2 or S2X VFO opens with a card in the colour of the standard (S2X
 blue, S2 green, DVB-S yellow). The card shows:
 
 - in its title bar, the standard, CCM or ACM, and the symbol rate
-- in large text, the MODCOD that the VFO receives, with an Es/N0 bar and
-  the margin above the quasi-error-free Es/N0 of the tables in EN 302 307
+- in large text, the MODCOD that the VFO receives
+- an Es/N0 bar and the margin above the quasi-error-free Es/N0 of the
+  tables in EN 302 307
 - each stage of the receive chain, with a health dot:
   - the demodulator
   - the PL frames
@@ -161,11 +162,12 @@ carrier only, and keeps the VFO. The VFO starts on Identify. Then it
 changes to the decoder for the signal that Identify saw, at the centre and
 rate that Identify measured. There are two special cases:
 
-- A DVB-S2 carrier whose frames are TS-mode goes on to the MPEG-TS decoder.
+- A DVB-S2 carrier whose frames are TS-mode changes to the MPEG-TS decoder.
 - A carrier that has no decoder in DecSAT stays on Identify.
 
-The status bar shows the decoder that DecSAT selected. A carrier that was
-decoded before (by a click or by a survey) gets that decoder immediately.
+The status bar shows the decoder that DecSAT selected. A carrier that
+DecSAT decoded before (by a click or by a survey) gets that decoder
+immediately.
 A tool that you selected in *New VFOs run* (IQ recorder, spectrum, symbols,
 carrier ID) stays. A shift-click gives the carrier the decoder that *New
 VFOs run* gives. `--claim-auto` claims every carrier this way unattended.
@@ -240,7 +242,7 @@ they come.
 
 ## What Identify reports
 
-Identify keeps the things that it *knows* apart from the things that it
+Identify separates the things that it *knows* from the things that it
 *guesses*.
 
 **DVB-S2** is a fact. Identify reports it when the PLHEADERs repeat exactly
@@ -260,12 +262,13 @@ constellation) and a guess with a label:
   word of Comtech TPC 7/8 every 16 320 bits.
 - Identify names **square 16QAM** (of SCPC modems, Comtech among them) as
   16QAM. Its fourth power has a line, as QPSK has. Thus Identify locks it
-  again as 16QAM. It names it 16QAM if the I and Q values fall on two
-  levels (1 : 3) and the 16QAM decisions fit better. This works from about
-  13 dB MER. Before, Identify named such carriers QPSK or 16APSK.
-- If Identify names the modulation incorrectly, set it yourself: the
+  again as 16QAM. It names it 16QAM if the I and Q values are on two
+  levels (1 : 3) and the 16QAM decisions fit better. This works from
+  approximately 13 dB MER. Before, Identify named such carriers QPSK or
+  16APSK.
+- If Identify names the modulation incorrectly, set it yourself. Use the
   **Modulation** field of a TPC or CDM VFO (BPSK, QPSK, 8PSK, 8QAM,
-  16QAM), or the **Constellation** field of a PSK VFO.
+  16QAM). For a PSK VFO, use the **Constellation** field.
 
 Identify also names the signals of the **Intelsat 19 DAMA network**:
 
@@ -281,8 +284,8 @@ Identify also names the signals of the **Intelsat 19 DAMA network**:
   channels are): by a pilot strictly every 16 symbols.
 
 Call channels are 6.16 kHz apart, so carrier detection sees the band as one
-carrier. To get the name of one channel, put a VFO (about 6.5 kHz wide) on
-it.
+carrier. To get the name of one channel, put a VFO (approximately 6.5 kHz
+wide) on it.
 
 Identify names an **Inmarsat BGAN forward** carrier (16QAM, 151.2 kBd) by
 the unique word of its bearer, which occurs every 12 096 symbols. This is
@@ -304,15 +307,17 @@ waveforms:
 - **A convolutional code** on BPSK or QPSK: with a rate-½ code, the coded
   bits satisfy a parity check that is K steps long. The taps of the check
   are the generators of the code. Identify finds the check in the hard
-  decisions and names the code (*"QPSK, convolutional code K = 7, rate 1/2
-  (171, 133)"*, or any other code up to K = 10). The type-found modem and
-  the survey then run the Viterbi decoder, which decodes it.
+  decisions and names the code. An example is *"QPSK, convolutional code
+  K = 7, rate 1/2 (171, 133)"*. Identify can name codes up to K = 10. The
+  type-found modem and the survey then run the Viterbi decoder, which
+  decodes it.
 - **Frame structure**: symbols that repeat in each frame (a header, a
   unique word or pilots) show in the autocorrelation of the locked symbols.
   Identify reports the period. With sufficient frames, it also reports the
-  positions of the symbols that repeat (*"repeats every 3330 symbols; 162
-  known symbols: 90 from 0, then 2 blocks of 36 every 1476"*). This is a
-  fingerprint of a framing, also when no specification is public.
+  positions of the symbols that repeat. An example is *"repeats every 3330
+  symbols; 162 known symbols: 90 from 0, then 2 blocks of 36 every 1476"*.
+  This is a fingerprint of a framing, also when no specification is
+  public.
 
 Comtech VersaFEC and the TPC/LDPC modes of SCPC modems have no published
 sync word or frame layout. Thus only such measurements can identify them.
@@ -322,21 +327,23 @@ showed the structure.
 
 The Paradise FastLink decoder also came from a capture, of a Q-Flex (QPSK
 0.710). Identify names the signal, and the **Q-Flex FastLink** decoder
-decodes it. The decoder also decodes the calls in the TDM multiplex. A call
-is G.728 voice in four channels, two bits in each TDM word. The decoder
-finds the position of the bits of each channel from the silence fill of the
-voice equipment (a known pattern), while the channels are idle. The **Call
-voice** card then shows when a person speaks. ▶ plays the call and ●
+decodes it.
+
+The decoder also decodes the calls in the TDM multiplex. A call is G.728
+voice in four channels, two bits in each TDM word. The silence fill of the
+voice equipment is a known pattern. While the channels are idle, the
+decoder finds the position of the bits of each channel from this fill. The
+**Call voice** card then shows when a person speaks. ▶ plays the call and ●
 records it.
 
 With **Voice: play when G.728 speech is found** (on by default), a call
 plays automatically after a person spoke. The call and the Comtech channels
-take turns, as **one voice at a time** sets. ⏹ sets this function to off
-for the VFO.
+do not play at the same time, as **one voice at a time** sets. ⏹ sets this
+function to off for the VFO.
 
-The faster Q-Flex links (FastLink at 2, 3 or 4 × the rate of the 95 kBd
-links) contain 2–4 × 128.5 kbit/s in the same Paradise framing. They have
-the same 257-bit multiplex at that multiple of the frame rate, with a
+The faster Q-Flex links are FastLink at 2, 3 or 4 × the rate of the 95 kBd
+links. They contain 2–4 × 128.5 kbit/s in the same Paradise framing. They
+have the same 257-bit multiplex at that multiple of the frame rate, with a
 different layout. At 3 ×, the multiplex is in superframes of three frames,
 and the alignment column gives their position. DecSAT does these steps:
 
@@ -380,8 +387,8 @@ the VFO, the RF, the decoder, the kind and the text. The log contains:
 - lock and loss of lock (DecSAT waits 2 s, so a lock that is not stable
   makes one line)
 - each MODCOD when DecSAT sees it for the first time
-- text found in the bits (strings that are readable text, 30 a minute
-  maximum)
+- text that DecSAT finds in the bits (strings that are readable text, 30 a
+  minute maximum)
 - a summary each minute
 - VFOs that you add or change
 - snapshots
@@ -393,8 +400,8 @@ again one time a minute at most. Thus the file stays readable. A 📝
 adjacent to the 📷 shows that the log is on. DecSAT keeps this setting.
 
 **File ▸ PCAP parts** starts a new PCAP every 1–60 minutes during a PCAP
-recording (`…-part002.pcap` and on). Each closed part is a complete
-capture. Thus tools that read completed files (BruteShark, NetworkMiner)
+recording (`…-part002.pcap` and the subsequent parts). Each closed part is
+a complete capture. Thus tools that read completed files (BruteShark, NetworkMiner)
 can read the parts while the recording continues. Live Wireshark gets its
 data through a pipe to its standard input, not through a network port. Thus
 other tools cannot connect to that feed. `decsat decode … --pcap-rotate

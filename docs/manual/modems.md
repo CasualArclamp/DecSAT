@@ -22,12 +22,12 @@ IESS-315 sets only the performance. It leaves the code to "compatible turbo
 modems". Thus the VFO finds the other parameters from the signal:
 
 1. **Unique word**: the VFO looks for it every 2964 bits, for each carrier
-   phase ambiguity. If the carrier slips or a symbol is lost, the VFO
-   repairs the error at the next frame.
+   phase ambiguity. If the carrier slips or the VFO loses a symbol, the
+   VFO repairs the error at the next frame.
 2. **Frame structure**: the VFO tries 432 combinations of these items:
    - row order or column order, in each direction
    - the Hamming generator (all six primitive polynomials of degree 6)
-   - if the code bits are scrambled, and how
+   - if the modem scrambles the code bits, and how
 
    The VFO counts how many rows *and* columns are codewords as received.
    With the correct combination, almost all of them are codewords. With
@@ -67,16 +67,16 @@ VFO cannot find F50B8h or F8DD4258h. There are two procedures:
   a frame of the standard length.
 
 **Comtech TPC 7/8** uses the same decoder. The decoder accepts each unique
-word that it finds. There is no document for this format. It was worked out
-from a live 171.43 kS/s QPSK carrier:
+word that it finds. There is no document for this format. This description
+comes from a live 171.43 kS/s QPSK carrier:
 
 - A frame has 16 320 bits (8160 QPSK symbols).
 - The unique word has 32 bits: F8DD4258h.
 - The codeword is a (128,120) × (128,120) extended-Hamming product
   codeword. The generator is x⁷ + x³ + 1. The modem sends the codeword row
   by row.
-- The code is shortened. The modem does not send the first 96 bits of the
-  first row.
+- The code is a shortened code. The modem does not send the first 96 bits
+  of the first row.
 - A frame has 14 304 data bits. The last 24 bits are overhead. The other
   bits are the data of the user. They are exactly 7/8 of the frame
   (300 kbit/s at 171.43 kS/s).
@@ -85,7 +85,7 @@ from a live 171.43 kS/s QPSK carrier:
 
 **Comtech 8QAM, rate 0.8** also uses the TPC decoder. Identify gives its
 name and sets the demodulator to 8QAM. There is no document for this
-format. It was worked out from a live, idle 427.28 kS/s carrier:
+format. This description comes from a live, idle 427.28 kS/s carrier:
 
 - A frame has 2092 symbols.
 - The unique word is 52 BPSK symbols. They are on two opposite corners of
@@ -98,9 +98,9 @@ format. It was worked out from a live, idle 427.28 kS/s carrier:
 - The modem scrambles the data with V.35 before the encoder. The carrier
   showed HDLC idle flags.
 
-**The parity is not decoded.** On an idle carrier, the data do not show
-which code the parity uses. Thus the data bits go to the output with the
-errors of the channel. A capture with traffic would let the code be found.
+**DecSAT does not decode the parity.** On an idle carrier, the data do not
+show which code the parity uses. Thus the data bits go to the output with
+the errors of the channel. A capture with traffic can show the code.
 
 ![A Comtech 8QAM rate 0.8 carrier under a VFO: 8QAM locked, the unique word found every 2092 symbols, and the frame structure listed in the card](../images/releases/v1.1.0/comtech-8qam.jpg)
 
@@ -115,18 +115,19 @@ DecSAT finds IP in the HDLC frames in these forms:
 - each frame that has the packet after a short header
 
 This IP gets the same statistics, PCAP and multicast audio as GSE. If all
-the UDP checksums of a flow fail but its headers are correct, the flow is
-marked **encrypted** in transit. The audio sniffer ignores such a flow. A
+the UDP checksums of a flow fail but its headers are correct, DecSAT marks
+the flow **encrypted** in transit. The audio sniffer ignores such a flow. A
 transport stream gets the TS outputs.
 
 **● Record** writes the decoded data to a `.bin` file. The IP has its own
 *PCAP* and *Wireshark* buttons. `decsat pcap` reads a recorded PCAP again.
-Identify knows the carrier by its unique word. The card shows what each
-search found. Thus you can tell a result from a default. The decoder is
-confirmed on live Comtech CDM-600L and CDM-570L carriers.
 
-**Comtech EDMAC with bridged Ethernet** was worked out from a live 8PSK
-carrier. No specification was available.
+Identify knows the carrier by its unique word. The card shows what each
+search found. Thus you can see if a value is a result or a default. Live
+Comtech CDM-600L and CDM-570L carriers confirm the decoder.
+
+The description of **Comtech EDMAC with bridged Ethernet** comes from a
+live 8PSK carrier. No specification was available.
 
 - EDMAC increases the data rate by 21/20.
 - A frame has 1008 bits. It has a fixed header, five 192-bit data blocks
@@ -162,8 +163,9 @@ status.
 
 The decoder tries the supported descramblers inside the EDMAC-2 frames.
 These include the (9, 11) frame scrambler measured from a QPSK recording.
-The card shows when the data inside are not yet recognised. **● Record**
-also writes the user bits, with the overhead removed, to a separate file.
+The card shows when the decoder does not yet recognise the data inside.
+**● Record** also writes the user bits, without the overhead, to a
+separate file.
 See [EDMAC-2](../EDMAC2.md) for the file format and the replay commands.
 
 **ED-137 radio over IP** is air traffic control radio as VoIP. DecSAT reads
@@ -182,15 +184,15 @@ R2S keep-alive packets and voice packets carry this signalling. The
 
 - the state, live (PTT red, squelch green)
 - how often and for how long PTT and squelch were on
-- the packets lost
+- the lost packets
 - a log of the changes
 
 DecSAT also reads the SIP dialogs that set up the sessions:
 
 - who calls whom
 - the SDP (radio type, Tx/Rx mode, keep-alive period, best-signal method)
-- if the call was refused or accepted (with one direction only, the
-  transaction of the ACK shows this)
+- if the called end refused or accepted the call (with one direction only,
+  the transaction of the ACK shows this)
 
 The field layout follows the ED-137 dissector of Wireshark. On a live
 recording, the result agrees with tshark for each packet.
@@ -211,8 +213,8 @@ plays this sound as it plays the sound of a call:
 Some modems carry telephony or radio links (airband voice is an example).
 These modems send 64 kbit/s G.711 channels. They send a full E1, or they
 use Comtech **Drop & Insert++**. D&I++ sends the selected timeslots in
-blocks of 2944 bits (64 overhead bits, 2880 data bits). The layout is not
-published. It was worked out from CDM-600L carriers:
+blocks of 2944 bits (64 overhead bits, 2880 data bits). Comtech does not
+publish the layout. This description comes from CDM-600L carriers:
 
 - A block starts with a 21-bit sync and three bits. The three bits show if
   the block starts a frame.
@@ -245,9 +247,9 @@ The voice equipment behind a CDM-600L on Horizons 3e sends G.728 in bits
 - The sync bit is different one time every 20 ms. The decoder locks to it.
 - The decoder knows the silence fill of the equipment and mutes it.
 - A channel that sends silence fill shows **G.728, silent** before a
-  person has spoken.
+  person speaks.
 
-The decoder is written from the Recommendation. It agrees with the test
+The decoder follows the Recommendation. It agrees with the test
 vectors of Appendix I (112 dB SNR or better).
 
 **Multi-radio sites** send their timeslots differently. They send HDLC
@@ -280,11 +282,12 @@ The **Comtech CDM modem** entry has these voice models:
 These models play each channel that has G.728 automatically.
 
 **One voice at a time** (in the Audio menu, on by default) operates as the
-hang time of a scanner does, for all carriers and channels. You hear the
-voice that speaks first. The other voices wait until that voice is quiet
-for the **hold** time (3 s, set adjacent to the switch). When the switch
-is off, DecSAT mixes all voices. You always hear a channel that you play
-with ▶.
+hang time of a scanner does. It applies to all carriers and channels. You
+hear the voice that speaks first. The other voices wait until that voice
+is quiet for the **hold** time (3 s, set adjacent to the switch).
+
+When the switch is off, DecSAT mixes all voices. You always hear a channel
+that you play with ▶.
 
 The volume slider and the 🔊 mute at the top right are the master controls
 for all sound. **Audio ▸ Output** selects the sound output. You can select
@@ -309,15 +312,16 @@ and CDM-570L trunk are the usual chains. The data has three forms:
   DLE ETX, a BCC) on a 9.6 kbit/s link. There is one message for each
   sector and there are 32 messages for each scan. Each report gives the
   position, velocity, Mode A code, Mode C level and ground speed of a
-  track. The format is not a standard. It was worked out from the signal.
+  track. The format is not a standard. This description comes from the
+  signal.
 - **ASTERIX** in HDLC UI frames on 64 kbit/s links:
   - category 034 service messages (sector crossings, the north marker with
     the position of the radar and the scan time)
   - category 048 target reports (position, Mode 3/A, flight level, Mode S
     address, track number, velocity, status)
   - the Mode S registers that the radar reads from each aircraft (BDS 4,0,
-    5,0 and 6,0: selected altitude, altimeter setting, true track, heading,
-    IAS, Mach, vertical rates)
+    5,0 and 6,0). The registers give the selected altitude, altimeter
+    setting, true track, heading, IAS, Mach and vertical rates.
 
   DecSAT accepts a block only if its records parse to its exact length
   with the standard UAPs.
@@ -333,7 +337,7 @@ opens a window with a PPI. The PPI has these items:
 - trails
 - one-minute leaders
 - Mode A, level and speed labels
-- details when you hover
+- details when you hold the pointer on a track
 - a track table
 - zoom with the wheel and pan with a drag
 
@@ -352,7 +356,7 @@ The colours have these meanings:
 - Coasted tracks are yellow.
 - Fast or high tracks are purple (650 kt or more, FL450 or above, or more
   than 350 kt below FL100).
-- When an ADS-B feed is in step with the clock of the radar, the ADS-B
+- When an ADS-B feed agrees with the clock of the radar, the ADS-B
   aircraft are magenta diamonds. The scope draws them on the radar picture
   at the positions that they report.
 - Then the radar tracks that agree with no ADS-B aircraft become red.
@@ -416,8 +420,10 @@ Two items are different. The PLS code gives different numbers to the
 modes, and the LDPC codes are NovelSat codes. If you read such a carrier
 as DVB-S2, one of two things occurs. The carrier locks with the incorrect
 MODCOD name (QPSK 1/2 shows as *QPSK 2/3*), or it loses lock again and
-again. In each case, the FEC of all frames fails. NovelSat publishes no
-data about NS4. The data on this page was measured from a modem.
+again. In each case, the FEC of all frames fails.
+
+NovelSat publishes no data about NS4. The data on this page comes from
+measurements on a modem.
 
 Select **NovelSat NS4 → GSE/IP (PCAP)** as the decoder of the VFO
 (`--decoder ns4` on `decsat decode`). This is the DVB-S2 decoder with two
@@ -443,7 +449,7 @@ The code of a short frame is the code of the normal frame plus 2. The
 modem gives short frames the name of their true rate. 1/5 is the short
 "1/4", and 4/9 is the short "1/2".
 
-These modes are not decoded at this time, and DecSAT skips their frames:
+DecSAT does not decode these modes at this time, and it skips their frames:
 
 - the other QPSK rates of a modem with normal frames (1/3, 2/5, 13/30,
   7/15, 8/15, 17/30, 19/30, 32/45, 4/5, 8/9, 9/10)
@@ -462,8 +468,8 @@ own address tables and a different parity part:
 - The chain of parity bits closes on itself.
 - One parity group is in three checks.
 
-Each table was worked out from the PRBS test pattern of the modem. Each
-table has a test against a frame as recorded.
+Each table comes from the PRBS test pattern of the modem. Each table has a
+test against a frame as recorded.
 
 ## Generic PSK → symbols
 
@@ -479,8 +485,8 @@ constellation come from Identify, or you can set them manually.
 
 Without a preamble, the carrier phase is ambiguous by the symmetry of the
 constellation (90° for QPSK). Thus the labels can be a fixed rotation of
-the labels that were sent. A sync word that you find offline removes the
-ambiguity.
+the labels that the modem sent. A sync word that you find offline removes
+the ambiguity.
 
 **Text (live)**: the decoder also searches the decided bits for strings
 that you can read. It tries these alternatives:
@@ -517,9 +523,9 @@ The card draws the frames as a bitmap. A row is a frame and a column is a
 symbol. The preamble and the unique words are blue. The data that does not
 change is grey.
 
-The format was measured from a recording. No specification is known. The
-contents of the blocks are also not known. No interpretation that was
-tried gave text.
+The format comes from measurements on a recording. No specification is
+known. The contents of the blocks are also not known. No tested
+interpretation gave text.
 
 ![The Barker-11 decoder on a carrier near 4004 MHz: the despread spectrum, the frame fields in hex, the frames drawn as a bitmap and the BPSK constellation](../images/releases/v1.8.0/barker-decoder.jpg)
 
