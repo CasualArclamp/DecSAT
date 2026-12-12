@@ -6566,3 +6566,18 @@ period 2223".
   VersaFEC QPSK (0.533 to 0.803, blocks of 2k to 4.1k bits) is possibly
   the same frame with QPSK symbols, but no capture exists and Comtech
   publishes no code or frame. A QPSK decoder is thus not possible yet.
+
+## LO dropdown beside the frequency (2026-12-12)
+
+- **Where**: the frequency row, between the frequency display and its
+  note (`top_bar.rs`, `lo_choice`, list in `LO_PRESETS`).
+- **List**: 10600 and 9750 first, then 10000, 10700, 10750, 11250, 11300
+  (Ku), 18250, 19250 (Ka), 5150, 5750 (C band), None, then *Custom…*
+  with a box for the value in MHz.
+- **Effect**: it sets the LNB LO of the radio in use (`set_source_lo`).
+  The tuning stays; the readout and the axis move. A preset also sets
+  *LO above* (ticked for the C band ones). The LO boxes in the radio
+  windows stay and show the same value.
+- **A recording**: the dropdown is greyed, because a file has no LO.
+- **Not verified**: the open list was not seen in a screenshot (no
+  automation hook opens it). The closed states, preset and custom, were.
