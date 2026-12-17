@@ -352,6 +352,7 @@ fn decoder_by_name(name: &str) -> Option<decsat_engine::DecoderKind> {
         "bgan" | "inmarsat" => Bgan,
         "aero" => Aero,
         "gmr2" | "gmr2+" | "isatphone" => Gmr2,
+        "stdc" | "std-c" | "inmarsat-c" => Stdc,
         "beacon" | "tlm" | "telemetry" => Beacon,
         "p3" | "p3-beacon" | "qo100" | "ao40" => P3Beacon,
         "hs" | "hs-beacon" | "hsmodem" | "multimedia" => HsBeacon,

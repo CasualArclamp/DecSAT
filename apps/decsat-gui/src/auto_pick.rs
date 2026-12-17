@@ -101,7 +101,7 @@ impl AutoPick {
                         .identification
                         .as_ref()
                         .filter(|_| st.vfo_offset_hz == v.settings.offset_hz)
-                        .filter(|_| !st.provisional || t > survey::PROVISIONAL_SECS);
+                        .filter(|_| survey::take_provisional(st, t));
                     let Some(id) = answer else {
                         if t > IDENTIFY_SECS {
                             note = Some(format!("{name}: Identify found nothing; left on it"));

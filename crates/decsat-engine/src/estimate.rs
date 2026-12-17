@@ -40,7 +40,7 @@ pub struct BandEstimate {
 /// An equivalent noise bandwidth this many times the occupied bandwidth is
 /// not one carrier's. A flat-topped carrier reads 1.0 (1.01 with the 99 %
 /// occupied band), a roll-off skirt only lowers it.
-const GAP_ENBW: f64 = 1.5;
+pub(crate) const GAP_ENBW: f64 = 1.5;
 
 /// Bins either side a bin is judged against when looking for lines.
 const LINE_HALF: usize = 6;

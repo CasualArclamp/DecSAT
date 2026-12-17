@@ -7,6 +7,8 @@ This page gives examples of the `decsat` command line. [Back to the README](../.
 decsat scan capture_8Msps.cs8     # find each carrier and identify it
 decsat scan capture_8Msps.cs8 --decode   # then also run the decoder of each carrier on the capture and give a report
 decsat scan capture.wav --decode --only bgan --out dir   # decode only the Inmarsat BGAN carriers, all at the same time, and write the IP of each one to a PCAP (without --out, the command keeps no files)
+decsat scan capture_2400000Sps.cu8 --decode --only stdc --out dir   # decode every Inmarsat-C carrier at the same time; the frames and a JSON record for each packet and message go to dir
+decsat decode --net tcp://127.0.0.1:1234 --rate 1024000 --decoder stdc --offset 50000 --bandwidth 4000 --out dir   # an Inmarsat-C carrier live from rtl_tcp
 decsat record --hackrf 1720:1780:14 --rate 20 --seconds 2 --out caps   # record raw IQ from the HackRF: one slice or a sweep (receive only)
 decsat scene                      # write the 8 MS/s test scene (the picture in the README shows it)
 decsat cid                        # write a DVB-S2 carrier with a DVB-CID below it
