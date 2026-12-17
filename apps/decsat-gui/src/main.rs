@@ -447,6 +447,9 @@ struct App {
     /// The LNB's LO is above the band (C band, 5150 MHz): RF = LO − tuned,
     /// and the source turns the mirrored band back over.
     lo_high_side: bool,
+    /// The LO dropdown shows its Custom box (also shown for an LO that is
+    /// not in the list).
+    lo_custom: bool,
     /// Turn a file's spectrum over (a recording made behind such an LNB).
     flip_file: bool,
     /// The flag the running source reads: see `decsat_io::Mirror`.
@@ -592,6 +595,7 @@ impl Default for App {
             plan: Vec::new(),
             lo_trim_hz: 0.0,
             lo_high_side: false,
+            lo_custom: false,
             flip_file: false,
             mirror: Default::default(),
             plan_keep: false,
@@ -2885,6 +2889,13 @@ impl App {
     /// What the overview adds to a tuner frequency to get RF: the LNB LO of
     /// the chosen radio plus the LO trim, as [`Self::rf_center`] does.
     fn overview_lo(&self) -> f64 {
+        let lo = self.source_lo();
+        if lo > 0.0 { lo + self.lo_trim_hz } else { lo }
+    }
+
+    /// The LNB LO of the chosen radio, Hz, without the LO trim (0 = no LNB).
+    /// Each radio keeps its own; this picks the one in use.
+    pub(crate) fn source_lo(&self) -> f64 {
         #[allow(unused_mut)]
         let mut lo = if self.net_selected {
             self.net_lo_hz
@@ -2911,7 +2922,47 @@ impl App {
         if self.uhd_selected {
             lo = self.uhd_settings.lnb_lo_hz;
         }
-        if lo > 0.0 { lo + self.lo_trim_hz } else { lo }
+        lo
+    }
+
+    /// Set the LNB LO of the chosen radio, Hz: the same pick as
+    /// [`Self::source_lo`]. The tuner stays where it is, so the RF readout
+    /// and the axis move with the LO.
+    pub(crate) fn set_source_lo(&mut self, hz: f64) {
+        // `'done: { … break 'done; }` is a labelled block: `break` leaves it
+        // early, like `return` but only out of the block.
+        'done: {
+            #[cfg(all(windows, feature = "uhd"))]
+            if self.uhd_selected {
+                self.uhd_settings.lnb_lo_hz = hz;
+                break 'done;
+            }
+            #[cfg(feature = "pluto")]
+            if self.pluto_selected {
+                self.pluto_settings.lnb_lo_hz = hz;
+                break 'done;
+            }
+            #[cfg(all(windows, feature = "rtl"))]
+            if self.rtl_selected {
+                self.rtl_settings.lnb_lo_hz = hz;
+                break 'done;
+            }
+            if self.net_selected {
+                self.net_lo_hz = hz;
+            } else if self.sdrpp.selected {
+                self.sdrpp.lo_hz = hz;
+            } else if self.remote.selected {
+                self.remote.lo_hz = hz;
+            } else {
+                #[cfg(feature = "hackrf")]
+                {
+                    self.radio.lnb_lo_mhz = hz / 1e6;
+                }
+            }
+        }
+        if self.path.is_none() {
+            self.rf_center_mhz = self.rf_untrimmed() / 1e6;
+        }
     }
 
     /// The range the overview can sweep, in RF (the tuner's range plus LO), Hz.

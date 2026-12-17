@@ -148,6 +148,8 @@ impl App {
                 self.set_rf_center(rf);
             }
             ui.add_space(10.0);
+            self.lo_choice(ui);
+            ui.add_space(6.0);
             self.freq_note(ui);
             // The rest of the row, two lines flush right. Each line is a
             // right-to-left strip of a fixed height: a right-to-left layout
@@ -611,6 +613,71 @@ impl App {
                 .on_hover_text(
                     "Scroll or click a digit to change; right-click zeroes from that digit.",
                 );
+        });
+    }
+
+    /// The LNB's LO beside the frequency: the common ones, then Custom with
+    /// a box to type one in. A preset also sets the LO's side (C band LNBs
+    /// have it above the band).
+    fn lo_choice(&mut self, ui: &mut egui::Ui) {
+        let lo_mhz = self.source_lo() / 1e6;
+        let preset = LO_PRESETS.iter().find(|p| (p.mhz - lo_mhz).abs() < 1e-6);
+        let custom = self.lo_custom || preset.is_none();
+        let text = match preset {
+            _ if custom => "LO custom".to_string(),
+            Some(p) if p.mhz == 0.0 => "LO none".to_string(),
+            Some(p) => format!("LO {:.0}", p.mhz),
+            None => unreachable!("no preset means custom"),
+        };
+        // A recording has no LO to set: its centre labels the axis.
+        ui.add_enabled_ui(self.path.is_none(), |ui| {
+            let mut pick = None;
+            let mut to_custom = false;
+            egui::ComboBox::from_id_salt("lnb_lo")
+                .selected_text(text)
+                .width(92.0)
+                .height(400.0)
+                .show_ui(ui, |ui| {
+                    for p in LO_PRESETS {
+                        let here = !custom && (p.mhz - lo_mhz).abs() < 1e-6;
+                        if ui.selectable_label(here, p.label).clicked() {
+                            pick = Some(p);
+                        }
+                    }
+                    ui.separator();
+                    to_custom = ui.selectable_label(custom, "Custom…").clicked();
+                })
+                .response
+                .on_hover_text(
+                    "The LNB's local oscillator: RF = tuned + LO (LO − tuned for the C band \
+                     ones). The radio's tuning stays; the readout and the axis move. Each \
+                     radio keeps its own LO.",
+                )
+                .on_disabled_hover_text("A recording has no LO: its centre labels the axis.");
+            if let Some(p) = pick {
+                self.lo_custom = false;
+                self.lo_high_side = p.above;
+                self.set_source_lo(p.mhz * 1e6);
+            }
+            if to_custom {
+                self.lo_custom = true;
+            }
+            if custom {
+                let mut f = lo_mhz;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut f)
+                            .speed(1.0)
+                            .range(0.0..=100_000.0)
+                            .max_decimals(3)
+                            .suffix(" MHz"),
+                    )
+                    .on_hover_text("The LO, MHz: drag or type. 0 for no LNB.")
+                    .changed()
+                {
+                    self.set_source_lo(f * 1e6);
+                }
+            }
         });
     }
 
@@ -1461,3 +1528,77 @@ fn format_name(f: SampleFormat) -> &'static str {
         SampleFormat::Cf32 => "cf32",
     }
 }
+
+/// One line of the LO dropdown.
+struct LoPreset {
+    /// The oscillator, MHz; 0 for no LNB.
+    mhz: f64,
+    label: &'static str,
+    /// The oscillator is above the band (RF = LO − tuned).
+    above: bool,
+}
+
+/// The LO dropdown's list: the universal Ku LNB's two first, then the other
+/// common Ku, Ka and C band oscillators, then no LNB.
+const LO_PRESETS: &[LoPreset] = &[
+    LoPreset {
+        mhz: 10_600.0,
+        label: "10600  Ku universal, high band",
+        above: false,
+    },
+    LoPreset {
+        mhz: 9_750.0,
+        label: "9750  Ku universal, low band · QO-100",
+        above: false,
+    },
+    LoPreset {
+        mhz: 10_000.0,
+        label: "10000  Ku 10.95–11.7 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 10_700.0,
+        label: "10700  Ku 11.7–12.75 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 10_750.0,
+        label: "10750  Ku 11.7–12.2 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 11_250.0,
+        label: "11250  Ku DBS 12.2–12.7 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 11_300.0,
+        label: "11300  Ku 12.25–12.75 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 18_250.0,
+        label: "18250  Ka 19.2–20.2 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 19_250.0,
+        label: "19250  Ka 20.2–21.2 GHz",
+        above: false,
+    },
+    LoPreset {
+        mhz: 5_150.0,
+        label: "5150  C band 3.4–4.2 GHz, LO above",
+        above: true,
+    },
+    LoPreset {
+        mhz: 5_750.0,
+        label: "5750  C band 3.7–4.2 GHz, LO above",
+        above: true,
+    },
+    LoPreset {
+        mhz: 0.0,
+        label: "None  direct, no LNB",
+        above: false,
+    },
+];
