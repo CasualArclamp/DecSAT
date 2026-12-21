@@ -127,7 +127,8 @@ once*). For each carrier, the survey does these steps:
 1. It gives the carrier its own VFO for Identify.
 2. It starts the decoder for the signal type. A DVB-S2 carrier gets the
    GSE/IP decoder. A BGAN forward carrier gets the BGAN decoder. An
-   Inmarsat-C carrier gets the Inmarsat-C decoder. An IS-19 DAMA outbound
+   Inmarsat-C carrier gets the Inmarsat-C decoder. An Inmarsat Classic
+   Aero channel gets the Aero decoder. An IS-19 DAMA outbound
    gets its own decoder, and a beacon with telemetry the beacon decoder.
    Bursts get the TDMA burst analyser. A modem
    carrier (TPC 2964, the K = 7 code, a FastLink, or plain BPSK or QPSK)
@@ -302,6 +303,13 @@ cannot name at once gets a second look after 6 s of signal, so the name
 comes after about 8 s. A click on its bracket, the survey and
 `scan --decode` wait for it, and then run the Inmarsat-C decoder on it (see [Inmarsat](inmarsat.md#inmarsat-c-std-c-l-band)).
 
+Identify names an **Inmarsat Classic Aero** channel (P channel at 600, 1200
+or 10500 bit/s, or C channel) by its checksums. The Aero receiver reads 6 s
+of the signal, and a minimum of two signal units must be good. The name
+comes after about 8 s, as for Inmarsat-C. The VFO must not be wider than
+40 kHz. A click on its bracket, the survey and `scan --decode` then run the
+Aero decoder on it (see [Inmarsat](inmarsat.md#inmarsat-classic-aero-l-band)).
+
 For the other signals, Identify looks for fingerprints of proprietary
 waveforms:
 
@@ -371,8 +379,8 @@ data recording, use `decsat payload … --voice-out call.wav`.
 A carrier that is too slow to show three frames in the first look gets the
 mark *provisional* while Identify listens longer. A click on a bracket,
 the survey and `decsat scan` take a provisional answer after 8.5 s of
-signal (in the GUI, after 15 s at the latest), so that an Inmarsat-C
-carrier's second look has come. Between identifications,
+signal (in the GUI, after 15 s at the latest), so that the second
+look at an Inmarsat-C or Aero carrier has come. Between identifications,
 Identify continues to demodulate with the values that it found. Thus the
 constellation and the Es/N0 stay live.
 

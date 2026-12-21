@@ -6641,3 +6641,24 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
 - **Flaky tests seen, not from this work:** `decsat-bgan` `tests/e2e.rs`
   when its tests run together, and `decsat-engine`
   `tx::tests::a_file_is_written_in_real_time` under load. Both pass alone.
+
+## Inmarsat Classic Aero named by Identify (2026-12-21)
+
+Identify names an Aero channel, and a click on it, the survey and
+`scan --decode` then run the Aero decoder, as for BGAN and Inmarsat-C.
+Before, a 600 or 1200 bit/s channel was "BPSK" and a 10500 bit/s one
+"possibly DVB-S", and both went to the wrong decoder.
+
+- **The test** (`aero::look`): DecAero's own receiver, run over Identify's
+  6 s look, must give at least two signal units with good checksums. Its
+  line-pair test alone is not enough: three 1200 Bd K = 7 modem carriers
+  at 1545.9-1546.0 MHz pass it and never decode.
+- **Each look is read twice.** A 600 bit/s frame lasts 2 s, and with the
+  loops' pull-in about one look in twelve ended before a frame came out.
+- **Measured** on a 60 s capture at 1545.303 MHz, against the Aero decoder
+  run on every carrier: 25 P channels (18 at 600, 1 at 1200, 6 at 10500
+  bit/s) named in 1873 of 1875 looks, and the 15 other narrow carriers in
+  none of 1125.
+- **Not done:** no C channel was in the recordings, so naming a call is
+  untested on air; R and T bursts are not named; assignments are still
+  logged, not followed.

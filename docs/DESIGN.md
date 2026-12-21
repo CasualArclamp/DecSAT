@@ -816,6 +816,7 @@ Identify VFO in the GUI names the carriers the same way.
   carriers of their own.
 - `decoders_for` (`apps/decsat-cli`) maps no Inmarsat carrier but BGAN to
   a decoder. Aero and GMR-2+ are not found without help either.
+  (Aero is since 2026-12-21: see `docs/STATUS.md`.)
 
 **What is needed:**
 

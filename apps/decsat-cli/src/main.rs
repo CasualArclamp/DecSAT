@@ -141,12 +141,12 @@ enum Command {
         timeout: f64,
         /// Then decode: run each identified carrier's decoder (TPC 2964,
         /// FastLink, DVB-S2, DVB-S, Viterbi, IS-19, beacon, TDMA, BGAN,
-        /// Inmarsat-C) over the whole capture and report what each one
+        /// Inmarsat-C, Aero) over the whole capture and report what each one
         /// found.
         #[arg(long)]
         decode: bool,
         /// With --decode: run only these decoders (comma-separated or
-        /// repeated, named as for `decode --decoder`: bgan, stdc, ip, dvbs, tpc,
+        /// repeated, named as for `decode --decoder`: bgan, stdc, aero, ip, dvbs, tpc,
         /// fastlink, viterbi, is19, beacon, tdma …). Every carrier is still
         /// listed and identified.
         #[arg(long, value_delimiter = ',', requires = "decode")]
@@ -1157,6 +1157,7 @@ fn scan_vfo(
     let bw = match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
         DecoderKind::Stdc => bw.max(STDC_VFO_BW),
+        DecoderKind::Aero => bw.max(decsat_engine::aero::vfo_width(symbol_rate)),
         _ => bw,
     };
     let mut s = decsat_engine::VfoSettings::new(name, offset_hz, bw, kind);
@@ -1187,6 +1188,10 @@ fn decoders_for(ident: &decsat_engine::Identification) -> Vec<decsat_engine::Dec
         // An Inmarsat-C TDM (its unique word found).
         Verdict::NotDvbS2 { hint } if decsat_engine::names_stdc(hint) => {
             vec![DecoderKind::Stdc]
+        }
+        // An Inmarsat Classic Aero channel (its checksums good).
+        Verdict::NotDvbS2 { hint } if decsat_engine::names_aero(hint) => {
+            vec![DecoderKind::Aero]
         }
         // An Intelsat 19 DAMA outbound: its own decoder; a call channel of
         // that network: none (its voice is encrypted).
@@ -1590,6 +1595,21 @@ mod tests {
     #[test]
     fn a_bgan_carrier_gets_the_bgan_decoder() {
         assert_eq!(decoders_for(&bgan_ident()), vec![DecoderKind::Bgan]);
+    }
+
+    #[test]
+    fn an_aero_carrier_gets_the_aero_decoder() {
+        let mut id = bgan_ident();
+        id.verdict = Verdict::NotDvbS2 {
+            hint: "A-BPSK, Inmarsat Classic Aero P 600 bit/s channel, the Aero decoder \
+                   reads it (its signal units' checksums are good)"
+                .into(),
+        };
+        id.constellation = Some(decsat_engine::ConstellationGuess::Bpsk);
+        assert_eq!(decoders_for(&id), vec![DecoderKind::Aero]);
+        let vfo = |rs| scan_vfo("#0".into(), 0.0, 2e3, DecoderKind::Aero, Some(rs), None);
+        assert_eq!(vfo(600.0).bandwidth_hz, 4000.0);
+        assert_eq!(vfo(5250.0).bandwidth_hz, 12_000.0);
     }
 
     #[test]

@@ -201,6 +201,8 @@ pub fn pick(ident: &Identification) -> Result<DecoderKind, Outcome> {
         Verdict::NotDvbS2 { hint } if decsat_engine::names_bgan(hint) => Ok(DecoderKind::Bgan),
         // An Inmarsat-C TDM (its unique word found).
         Verdict::NotDvbS2 { hint } if decsat_engine::names_stdc(hint) => Ok(DecoderKind::Stdc),
+        // An Inmarsat Classic Aero channel (its checksums good).
+        Verdict::NotDvbS2 { hint } if decsat_engine::names_aero(hint) => Ok(DecoderKind::Aero),
         // A TDMA carrier's bursts: the burst analyser reads them.
         _ if ident.bursts.is_some() => Ok(DecoderKind::Tdma),
         // Bi-phase chips on their own: most likely one sideband of a
@@ -222,21 +224,25 @@ pub fn pick(ident: &Identification) -> Result<DecoderKind, Outcome> {
     }
 }
 
-/// The width of a VFO running `kind` on a carrier whose VFO is `bw` wide: a
-/// BGAN carrier's receiver wants more room than the carrier's own width.
-pub fn vfo_width(kind: DecoderKind, bw: f64) -> f64 {
+/// The width of a VFO running `kind` on a carrier of `symbol_rate` whose VFO
+/// is `bw` wide: a BGAN or Aero carrier's receiver wants more room than the
+/// carrier's own width.
+pub fn vfo_width(kind: DecoderKind, bw: f64, symbol_rate: Option<f64>) -> f64 {
     match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
+        DecoderKind::Aero => bw.max(decsat_engine::aero::vfo_width(symbol_rate)),
         _ => bw,
     }
 }
 
-/// The decoder has locked: DVB-S2 frames decoded; BGAN blocks decoded; a
+/// The decoder has locked: DVB-S2 frames decoded; BGAN blocks decoded; an
+/// Aero channel's checksums good; a
 /// modem's code locked and (TPC 2964) its payload's format known.
 fn decoded(kind: DecoderKind, s: &VfoSettings, st: &VfoStatus) -> bool {
     match kind {
         DecoderKind::Dvbs2Ip | DecoderKind::Ns4 => st.fec.as_ref().is_some_and(|f| f.ok > 0),
         DecoderKind::Bgan => st.bgan.as_ref().is_some_and(|b| b.rx.blocks_ok > 0),
+        DecoderKind::Aero => st.aero.as_ref().is_some_and(|a| a.crc_good > 0),
         _ => Caps::of(s, st).model.is_some(),
     }
 }
@@ -398,7 +404,7 @@ impl Survey {
                                 s.decoder = kind;
                                 s.offset_hz = p.target.offset_hz + id_.center_offset_hz;
                                 s.symbol_rate = id_.symbol_rate;
-                                s.bandwidth_hz = vfo_width(kind, s.bandwidth_hz);
+                                s.bandwidth_hz = vfo_width(kind, s.bandwidth_hz, s.symbol_rate);
                                 reqs.push(Request::Update(id, s));
                                 p.phase = Phase::Decode {
                                     kind,
@@ -693,11 +699,13 @@ fn result(
             .or(p.ident.as_ref().and_then(|i| i.symbol_rate)),
         what: p.ident.as_ref().map_or(String::new(), |i| i.summary()),
         decoder: run.map(|r| r.0),
-        // (DVB-S2 and BGAN have no modem model: the decoder names them.)
+        // (DVB-S2, BGAN and Aero have no modem model: the decoder names them.)
         model: caps.model.or(run
             .filter(|r| {
-                matches!(r.0, DecoderKind::Dvbs2Ip | DecoderKind::Bgan)
-                    && outcome == Outcome::Decoded
+                matches!(
+                    r.0,
+                    DecoderKind::Dvbs2Ip | DecoderKind::Bgan | DecoderKind::Aero
+                ) && outcome == Outcome::Decoded
             })
             .map(|r| r.0)),
         outcome,
@@ -759,13 +767,18 @@ fn found_row(ui: &mut egui::Ui, f: &Found) -> Option<VfoSettings> {
         } else {
             "Survey".into()
         };
+        let kind = f.decoder.unwrap_or(DecoderKind::CdmAuto);
         let mut s = VfoSettings::new(
             name,
             f.offset_hz,
             // A width fit for its rate (the survey's own was the carrier
             // detector's).
-            f.symbol_rate.map_or(100e3, |r| r * 1.4),
-            f.decoder.unwrap_or(DecoderKind::CdmAuto),
+            vfo_width(
+                kind,
+                f.symbol_rate.map_or(100e3, |r| r * 1.4),
+                f.symbol_rate,
+            ),
+            kind,
         );
         s.symbol_rate = f.symbol_rate;
         s.record_dir = crate::prefs::output_dir();
@@ -801,12 +814,37 @@ mod tests {
     }
 
     #[test]
+    fn an_aero_carrier_gets_the_aero_decoder() {
+        let mut id = bgan_ident();
+        id.verdict = Verdict::NotDvbS2 {
+            hint: "A-QPSK, Inmarsat Classic Aero P 10500 bit/s channel, the Aero decoder \
+                   reads it (its signal units' checksums are good)"
+                .into(),
+        };
+        id.constellation = Some(ConstellationGuess::Qpsk);
+        assert_eq!(pick(&id), Ok(DecoderKind::Aero));
+        // Wide enough for its receiver, a wider VFO kept.
+        assert_eq!(vfo_width(DecoderKind::Aero, 1e3, Some(600.0)), 4e3);
+        assert_eq!(vfo_width(DecoderKind::Aero, 9e3, Some(5250.0)), 12e3);
+        assert_eq!(vfo_width(DecoderKind::Aero, 9e3, Some(600.0)), 9e3);
+        // Decoded once a signal unit's checksum is good.
+        let s = VfoSettings::new("t", 0.0, 12e3, DecoderKind::Aero);
+        let mut st = VfoStatus::default();
+        assert!(!decoded(DecoderKind::Aero, &s, &st));
+        st.aero = Some(decsat_engine::aero::AeroView {
+            crc_good: 1,
+            ..Default::default()
+        });
+        assert!(decoded(DecoderKind::Aero, &s, &st));
+    }
+
+    #[test]
     fn a_bgan_vfo_is_wide_enough_for_its_receiver() {
         // The carrier's own suggested width (~1.12 × 171 kHz) is widened…
-        assert_eq!(vfo_width(DecoderKind::Bgan, 192e3), BGAN_VFO_BW);
+        assert_eq!(vfo_width(DecoderKind::Bgan, 192e3, None), BGAN_VFO_BW);
         // …a wider one kept, and other decoders' left alone.
-        assert_eq!(vfo_width(DecoderKind::Bgan, 300e3), 300e3);
-        assert_eq!(vfo_width(DecoderKind::CdmAuto, 192e3), 192e3);
+        assert_eq!(vfo_width(DecoderKind::Bgan, 300e3, None), 300e3);
+        assert_eq!(vfo_width(DecoderKind::CdmAuto, 192e3, None), 192e3);
     }
 
     #[test]

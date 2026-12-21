@@ -2112,8 +2112,9 @@ impl Worker {
                 *heard += self.bb.len();
                 if buf.len() >= *target {
                     let id = identify_in(buf, out_rate, Some(self.settings.bandwidth_hz));
-                    // DVB-S2, or an Inmarsat-C TDM by its unique word: sure
-                    // already, no longer listen needed.
+                    // DVB-S2, an Inmarsat-C TDM by its unique word, or an Aero
+                    // channel by its checksums: sure already, no longer
+                    // listen needed.
                     // At 1200 Bd, the unique-word test's listen first.
                     let stdc_n = (STDC_LISTEN_S * out_rate) as usize;
                     // DVB-S2 found at 1200 Bd in a look too short for the
@@ -2123,7 +2124,9 @@ impl Worker {
                         Verdict::DvbS2(_) => {
                             !(id.symbol_rate.is_some_and(stdc_rate) && buf.len() < stdc_n)
                         }
-                        Verdict::NotDvbS2 { hint } => crate::names_stdc(hint),
+                        Verdict::NotDvbS2 { hint } => {
+                            crate::names_stdc(hint) || crate::names_aero(hint)
+                        }
                         _ => false,
                     };
                     // A beacon's rate is its telemetry's: a look for the
@@ -2139,7 +2142,9 @@ impl Worker {
                         && buf.len() < stdc_n;
                     let needed = if several { Some(stdc_n) } else { None }.or_else(|| {
                         id.symbol_rate.and_then(|rs| {
-                            if crate::identify::stdc_candidate(Some(rs), self.settings.bandwidth_hz)
+                            let bw = self.settings.bandwidth_hz;
+                            if (crate::identify::stdc_candidate(Some(rs), bw)
+                                || crate::identify::aero_candidate(Some(rs), bw))
                                 && buf.len() < stdc_n
                             {
                                 Some(stdc_n)
@@ -3072,9 +3077,7 @@ impl Worker {
                 st.scatter = v.scatter.clone();
                 st.frames = v.frames;
                 // A-BPSK at the slow rates (a bit a symbol), A-QPSK above.
-                st.symbol_rate = v
-                    .bit_rate
-                    .map(|r| f64::from(r) / if r <= 1200 { 1.0 } else { 2.0 });
+                st.symbol_rate = v.bit_rate.map(crate::aero::symbol_rate);
                 if let Some((p, n)) = &v.recording {
                     st.recording = Some((p.clone(), *n));
                     st.recording_active = true;

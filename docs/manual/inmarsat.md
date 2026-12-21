@@ -85,6 +85,28 @@ for the call.
 decsat decode aero_625000Sps.wav --decoder aero --offset -75600 --bandwidth 4000 --fast
 ```
 
+### To find Aero channels
+
+Identify names an Aero channel by itself. A click on its bracket, the
+survey, or `scan --decode` runs the decoder on it. This command finds and
+decodes all the Aero channels in a capture at the same time:
+
+```
+decsat scan capture.wav --decode --only aero --out dir
+```
+
+```
+  #10  A-BPSK, Inmarsat Classic Aero P 1200 bit/s channel, the Aero decoder reads it (its signal units' checksums are good), 1.2 kS/s
+```
+
+The line pair that DecAero uses to find a carrier is not sufficient here:
+other modem carriers near the Aero channels also have it. Thus Identify
+gives the name only when the checksums of the signal units are good.
+
+Identify does not name the R and T channels, because their bursts are
+rare. For these, select the decoder by hand. DecSAT does not follow calls:
+it names a C channel only if a carrier is there when you look.
+
 ## Inmarsat-C (STD-C, L band)
 
 The decoder is **Inmarsat-C** (`stdc` on the command line). It reads the

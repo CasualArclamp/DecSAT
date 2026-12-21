@@ -95,6 +95,184 @@ pub struct AeroView {
     pub too_narrow: bool,
 }
 
+/// The widest VFO, Hz, Identify looks for an Aero carrier in: room for the
+/// 21000 bit/s channel (25 kHz) in a VFO drawn loosely round it.
+pub const LOOK_MAX_HZ: f64 = 40_000.0;
+/// The least signal [`look`] takes, s: the receiver names a carrier from
+/// 3 s (its filters keep a little back).
+const LOOK_LEAST_S: f64 = 3.2;
+/// The least baseband rate [`look`] takes: a 600 bit/s channel's width and a
+/// little more. (It is interpolated to [`LEAST_RATE`]; from far below, that
+/// would take gigabytes.)
+const LOOK_LEAST_RATE: f64 = 2000.0;
+/// Times the receiver reads a look. A 600 bit/s frame lasts 2 s, and with
+/// the loops' pull-in and the decoder's delay about one 6 s look in twelve
+/// ended before a frame came out (on air, 18 channels); the second time the
+/// loops have settled.
+const LOOK_PASSES: usize = 2;
+/// Good checksums, over all the passes, before [`look`] names a carrier:
+/// two units, each read twice. A 16-bit CRC passes on other data once in
+/// 65 536 units, and a look holds a few hundred at most: two by chance are
+/// about one look in 100 000.
+const LOOK_GOOD_UNITS: u64 = 2 * LOOK_PASSES as u64;
+/// How far from where it looks first a carrier may be, Hz: a neighbour on
+/// the slow channels' 5 kHz raster is out of reach.
+const LOOK_NEAR_HZ: f64 = 700.0;
+
+/// An Aero carrier that [`look`] found and read.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// "P 600", "C 8400"… as the decoder's card names it.
+    pub channel: String,
+    pub bit_rate: u32,
+    /// Its centre from the baseband's, Hz.
+    pub carrier_hz: f64,
+    /// Signal units with a good checksum (one read twice counts twice).
+    pub good: u64,
+    pub es_n0_db: f32,
+    pub coherence: f32,
+    pub scatter: Vec<Iq>,
+}
+
+impl Found {
+    /// Symbols a second: a bit a symbol in A-BPSK (the slow rates), two in
+    /// A-QPSK.
+    pub fn symbol_rate(&self) -> f64 {
+        symbol_rate(self.bit_rate)
+    }
+}
+
+/// The symbol rate of an Aero bit rate (see [`Found::symbol_rate`]).
+pub fn symbol_rate(bit_rate: u32) -> f64 {
+    f64::from(bit_rate) / if is_a_bpsk(bit_rate) { 1.0 } else { 2.0 }
+}
+
+/// Whether a bit rate is sent as A-BPSK, not A-QPSK.
+pub fn is_a_bpsk(bit_rate: u32) -> bool {
+    bit_rate <= 1200
+}
+
+/// The width of a VFO that decodes a channel of `symbol_rate` (not known:
+/// any but the 21000 bit/s one), Hz.
+pub fn vfo_width(symbol_rate: Option<f64>) -> f64 {
+    match symbol_rate {
+        Some(rs) if rs <= 1300.0 => 4000.0,
+        Some(rs) if rs > 6000.0 => 25_000.0,
+        _ => 12_000.0,
+    }
+}
+
+/// Is there an Aero carrier in `x`, the baseband of a VFO `width_hz` wide
+/// at `rate`? Looked for at the VFO's centre, then near `band_centre_hz`,
+/// then over the VFO.
+///
+/// The test is DecAero's own receiver over the whole look, so what is named
+/// here the decoder reads: a line pair in the squared spectrum gives the bit
+/// rate, and then signal units must pass their checksums. The line pair
+/// alone does not do: 1200 Bd modem carriers beside the Aero channels have
+/// it too. Channels of bursts (R and T) are not named: a look seldom has one.
+pub fn look(x: &[Iq], rate: f64, width_hz: f64, band_centre_hz: f64) -> Option<Found> {
+    if width_hz > LOOK_MAX_HZ || rate < LOOK_LEAST_RATE || (x.len() as f64) < LOOK_LEAST_S * rate {
+        return None;
+    }
+    // The receiver names a slow channel under LEAST_RATE but never locks to
+    // it: such a VFO's look is given more samples.
+    let (x, rate) = match (LEAST_RATE / rate).ceil() as usize {
+        0 | 1 => (x.to_vec(), rate),
+        up => (interpolate(x, up), rate * up as f64),
+    };
+    let x = Arc::new(x);
+    let half = width_hz / 2.0;
+    let mut tries = vec![(0.0, LOOK_NEAR_HZ)];
+    if band_centre_hz.abs() > LOOK_NEAR_HZ / 2.0 {
+        tries.push((band_centre_hz, LOOK_NEAR_HZ));
+    }
+    if half > LOOK_NEAR_HZ {
+        tries.push((0.0, half));
+    }
+    tries
+        .into_iter()
+        .find_map(|(offset, search)| read_at(&x, rate, width_hz, offset, search))
+}
+
+/// The receiver run over `x` for a carrier within `search_hz` of
+/// `offset_hz`; what it read, if its checksums say it is Aero.
+fn read_at(
+    x: &Arc<Vec<Iq>>,
+    rate: f64,
+    width_hz: f64,
+    offset_hz: f64,
+    search_hz: f64,
+) -> Option<Found> {
+    let status = Arc::new(Mutex::new(ChannelStatus::new(1, offset_hz, 0.0)));
+    let req = Request {
+        id: 1,
+        in_rate: rate,
+        offset_hz,
+        rates: rates_for(width_hz),
+        search_hz,
+        started_s: 0.0,
+        known_rate: None,
+        persistent: true,
+        eager: false,
+    };
+    // Rust note: the blocks are queued and the sender dropped, so the
+    // worker's loop, run here on this thread, takes them and then ends.
+    let (blocks, rx) = mpsc::sync_channel(LOOK_PASSES);
+    for _ in 0..LOOK_PASSES {
+        blocks.send(x.clone()).ok()?;
+    }
+    drop(blocks);
+    let (events, _unread) = mpsc::channel();
+    channel::run(
+        req,
+        rx,
+        status.clone(),
+        events,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU64::new(0)),
+    );
+    let s = status.lock().unwrap().clone();
+    let bit_rate = match s.kind {
+        Kind::P(r) => r,
+        Kind::C => {
+            if s.wide {
+                21_000
+            } else {
+                8400
+            }
+        }
+        _ => return None,
+    };
+    (s.crc_good >= LOOK_GOOD_UNITS).then(|| Found {
+        channel: s.label(),
+        bit_rate,
+        carrier_hz: s.carrier_hz,
+        good: s.crc_good,
+        es_n0_db: s.es_n0_db,
+        coherence: s.coherence,
+        scatter: s.scatter,
+    })
+}
+
+/// `x` at `up` times its rate: its spectrum with zeros put outside it.
+fn interpolate(x: &[Iq], up: usize) -> Vec<Iq> {
+    let n = x.len();
+    let mut planner = rustfft::FftPlanner::new();
+    let mut spec = x.to_vec();
+    planner.plan_fft_forward(n).process(&mut spec);
+    let mut out = vec![Iq::new(0.0, 0.0); n * up];
+    let pos = n.div_ceil(2);
+    out[..pos].copy_from_slice(&spec[..pos]);
+    let neg = n - pos;
+    let end = out.len();
+    out[end - neg..].copy_from_slice(&spec[pos..]);
+    planner.plan_fft_inverse(n * up).process(&mut out);
+    let g = 1.0 / n as f32;
+    out.iter_mut().for_each(|v| *v *= g);
+    out
+}
+
 struct Worker {
     blocks: SyncSender<Arc<Vec<Iq>>>,
     status: Arc<Mutex<ChannelStatus>>,
@@ -544,8 +722,148 @@ pub fn describe(l: &AeroLine) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use decaero_core::pframe::{PEncoder, PFormat};
+
+    /// A P channel at `bit_rate` as on air (offset QPSK of half-sine
+    /// pulses, which for A-BPSK is its MSK), `offset_hz` off, at `esn0_db`,
+    /// in frames with their checksums (`framed`) or as random bits. Returns
+    /// (IQ, rate).
+    pub(crate) fn p_signal(
+        bit_rate: u32,
+        seconds: f64,
+        framed: bool,
+        offset_hz: f64,
+        esn0_db: f32,
+    ) -> (Vec<Iq>, f64) {
+        let mut seed = 7u32;
+        let mut uniform = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let want = (seconds * f64::from(bit_rate)) as usize;
+        let mut enc = PEncoder::new(PFormat::from_rate(bit_rate).unwrap());
+        let mut bits: Vec<u8> = Vec::new();
+        while bits.len() < want {
+            if framed {
+                bits.extend(enc.frame(&[]));
+            } else {
+                bits.push(u8::from(uniform() < 0.5));
+            }
+        }
+        // Started inside a frame, as any look is.
+        let bits = &bits[bits.len() - want..];
+        let sps = if is_a_bpsk(bit_rate) { 16 } else { 4 };
+        let rate = f64::from(bit_rate) * sps as f64;
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let mut x = vec![Iq::new(0.0, 0.0); (want + 1) * sps];
+        if is_a_bpsk(bit_rate) {
+            // Each bit turns the phase a quarter circle up or down.
+            let mut phase = 0.3f64;
+            for (k, v) in x.iter_mut().enumerate().take(want * sps) {
+                phase += if bits[k / sps] == 1 {
+                    quarter
+                } else {
+                    -quarter
+                } / sps as f64;
+                *v = Iq::from_polar(1.0, phase as f32);
+            }
+        } else {
+            for (k, &b) in bits.iter().enumerate() {
+                for i in 0..2 * sps {
+                    let a = (quarter * (i as f64 + 0.5) / sps as f64).sin() as f32;
+                    let a = if b == 1 { a } else { -a };
+                    if let Some(v) = x.get_mut(k * sps + i) {
+                        *v += if k % 2 == 0 {
+                            Iq::new(a, 0.0)
+                        } else {
+                            Iq::new(0.0, a)
+                        };
+                    }
+                }
+            }
+        }
+        let w = std::f64::consts::TAU * offset_hz / rate;
+        let sigma = (sps as f32 / (2.0 * 10f32.powf(esn0_db / 10.0))).sqrt();
+        let mut gauss = move || (0..12).map(|_| uniform()).sum::<f32>() - 6.0;
+        for (k, v) in x.iter_mut().enumerate() {
+            *v = *v * Iq::from_polar(1.0, (w * k as f64) as f32)
+                + Iq::new(sigma * gauss(), sigma * gauss());
+        }
+        (x, rate)
+    }
+
+    /// Each P channel is found and read in Identify's 6 s look, off centre
+    /// and in noise.
+    #[test]
+    fn a_look_names_each_p_channel() {
+        for bit_rate in [600, 1200, 10_500] {
+            let (x, rate) = p_signal(bit_rate, 6.0, true, 180.0, 8.0);
+            let f = look(&x, rate, 12_000.0, 0.0).unwrap_or_else(|| panic!("{bit_rate}"));
+            assert_eq!(f.bit_rate, bit_rate);
+            assert_eq!(f.channel, format!("P {bit_rate}"));
+            assert!((f.carrier_hz - 180.0).abs() < 5.0, "{}", f.carrier_hz);
+            // A 600 bit/s look holds two frames of six units.
+            assert!(f.good >= 12, "{bit_rate}: {}", f.good);
+        }
+    }
+
+    /// The same modulation and bit rate without Aero's frames has the line
+    /// pair but is not named; nor is a look too short or a VFO too wide.
+    #[test]
+    fn a_look_needs_good_checksums() {
+        for bit_rate in [600, 1200, 10_500] {
+            let (x, rate) = p_signal(bit_rate, 6.0, false, 0.0, 15.0);
+            assert!(look(&x, rate, 12_000.0, 0.0).is_none(), "{bit_rate}");
+        }
+        let (x, rate) = p_signal(1200, 6.0, true, 0.0, 15.0);
+        assert!(look(&x[..(2.0 * rate) as usize], rate, 12_000.0, 0.0).is_none());
+        assert!(look(&x, rate, LOOK_MAX_HZ + 1.0, 0.0).is_none());
+        assert!(look(&x, rate, 12_000.0, 0.0).is_some());
+        // Too slow a baseband for any channel: not interpolated.
+        assert!(look(&x, 4.0, 4.0, 0.0).is_none());
+    }
+
+    /// A narrow VFO's few samples a second (too few for the receiver to
+    /// lock) are interpolated first.
+    #[test]
+    fn a_look_in_a_narrow_vfo() {
+        let (x, rate) = p_signal(600, 6.0, true, 50.0, 12.0);
+        // 9.6 kS/s down to 4.8: a two-tap average is filter enough here.
+        let x: Vec<Iq> = x
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| (c[0] + c[1]) * 0.5)
+            .collect();
+        let f = look(&x, rate / 2.0, 2000.0, 0.0).expect("named");
+        assert_eq!(f.bit_rate, 600);
+    }
+
+    #[test]
+    fn interpolation_keeps_a_tone() {
+        let tone = |n: usize, f: f64| -> Vec<Iq> {
+            (0..n)
+                .map(|k| Iq::from_polar(1.0, (std::f64::consts::TAU * f * k as f64) as f32))
+                .collect()
+        };
+        for f in [0.1, -0.2] {
+            let y = interpolate(&tone(1000, f), 3);
+            for (a, b) in y.iter().zip(tone(3000, f / 3.0)) {
+                assert!((a - b).norm() < 1e-3, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn vfo_widths_fit_the_channels() {
+        assert_eq!(vfo_width(Some(symbol_rate(600))), 4000.0);
+        assert_eq!(vfo_width(Some(symbol_rate(1200))), 4000.0);
+        assert_eq!(vfo_width(Some(symbol_rate(8400))), 12_000.0);
+        assert_eq!(vfo_width(Some(symbol_rate(10_500))), 12_000.0);
+        assert_eq!(vfo_width(Some(symbol_rate(21_000))), 25_000.0);
+    }
 
     #[test]
     fn rates_follow_the_width() {

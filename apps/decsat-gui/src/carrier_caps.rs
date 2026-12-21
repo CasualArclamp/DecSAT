@@ -43,6 +43,7 @@ pub fn model_tag(k: DecoderKind) -> Option<&'static str> {
         DecoderKind::Is19Outbound => "IS-19 outbound",
         DecoderKind::Beacon => "BEACON",
         DecoderKind::Bgan => "BGAN",
+        DecoderKind::Aero => "AERO",
         _ => return None,
     })
 }
