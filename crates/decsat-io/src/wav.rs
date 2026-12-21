@@ -237,6 +237,11 @@ mod tests {
         assert_eq!(r.sample_rate(), 2_400_000.0);
         assert_eq!(r.center_freq(), 1_635_640_000.0);
         assert_eq!(got.len(), 3, "the LIST chunk after the data is not samples");
+        assert_eq!(
+            r.samples(),
+            Some(3),
+            "the header and LIST chunk are not samples"
+        );
         assert!((got[1].re - 0.5).abs() < 1e-6 && (got[1].im + 0.5).abs() < 1e-6);
         // Rewinding goes back to the first sample, not the header.
         r.rewind().unwrap();
@@ -283,6 +288,7 @@ mod tests {
         assert!(probe(&p).unwrap().unwrap().mono);
         let (r, got) = read_all(&p);
         assert_eq!(r.sample_rate(), 8000.0);
+        assert_eq!(r.samples(), Some(3), "one sample a channel value");
         assert_eq!(
             got,
             vec![Iq::new(0.5, 0.0), Iq::new(-0.5, 0.0), Iq::new(0.25, 0.0)]
@@ -294,6 +300,12 @@ mod tests {
         let raw = dir.join("decsat-raw.cs8");
         std::fs::write(&raw, [1u8, 2, 3, 4]).unwrap();
         assert_eq!(probe(&raw).unwrap(), None);
+        let r = IqFileReader::open(&raw, SampleFormat::Cs8, 1.0, 3).unwrap();
+        assert_eq!(
+            r.samples(),
+            Some(2),
+            "a raw file: its size over the sample's"
+        );
         for p in [p, raw] {
             let _ = std::fs::remove_file(p);
         }
