@@ -6662,3 +6662,22 @@ Before, a 600 or 1200 bit/s channel was "BPSK" and a 10500 bit/s one
 - **Not done:** no C channel was in the recordings, so naming a call is
   untested on air; R and T bursts are not named; assignments are still
   logged, not followed.
+
+## Inmarsat Classic Aero recorded as JSON (2026-12-21)
+
+Record (`--out`) on an Aero VFO writes `…_aero_{time}.jsonl`, a JSON record
+a line, in place of the text log `….txt`. The records are built from
+DecAero's events (`decsat-engine/src/aero_record.rs`), and each has the line
+in words too.
+
+- **Checked** against the text log on the 60 s capture at 1545.303 MHz (25
+  P channels): 1917 text entries, 1917 records (1662 signal units, 252
+  ACARS, 3 user data).
+- **A voice assignment is one record**, its signal unit; the log shows two
+  lines for it.
+- **Bursts come from DecAero as words**, so their figures are read back
+  from those. Tested on made-up lines and not on air, as are the C channel's
+  records and ADS-C.
+- **Not done:** the fields of acknowledgements, T channel assignments, the
+  log-on units and most system tables (DecAero does not decode them, and
+  their bytes are kept); CPDLC text is not decoded.

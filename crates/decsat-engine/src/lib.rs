@@ -6,6 +6,7 @@
 //! in here from M1 onward — see `docs/DESIGN.md`.
 
 pub mod aero;
+mod aero_record;
 pub mod beacon;
 pub mod bursty;
 pub mod carriers;

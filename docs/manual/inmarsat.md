@@ -69,7 +69,48 @@ The card is the same as the DVB card. It shows:
 - The demodulator, the frames, Viterbi, and the signal units or the voice.
 - The log, with the newest line first.
 
-**Record** writes the log to a text file.
+**Record** writes one file for each VFO, `…_aero_{time}.jsonl`: one JSON
+record a line. On the command line, `--out DIR` records. These fields are in
+all the records:
+
+| Field | Meaning |
+|---|---|
+| `record` | The kind of record: see the next table |
+| `seconds` | Seconds of signal since the VFO started. The channel does not give the time of day |
+| `channel`, `bit_rate` | `P`, `R/T` or `C`, and its bit/s |
+| `direction` | `to_aircraft` (P), `from_aircraft` (R/T), or null (C) |
+| `aes` | The aircraft: its 24-bit ICAO address in hex |
+| `ges` | The ground station: its number in hex |
+| `line` | The record in words, as in the log |
+
+A field that is not known, or that does not apply, is null.
+
+| `record` | What it is | Its fields |
+|---|---|---|
+| `acars` | An ACARS message, complete | `registration`, `label`, `label_name` (the common labels in words), `text`, `block_id`, `acknowledges_block`, `more_to_come` (the message continues in the next block), `mode`, `parity_ok`, `q_no`, `ref_no`. From an aircraft also `flight` and `ads_c` (`groups`: position, speed, weather, waypoints) |
+| `signal_unit` | One signal unit with a good checksum | `type` (a number), `name`, `bytes` (hex, without the checksum), `fields` |
+| `user_data` | User data that is not ACARS | `octets`, `bytes` |
+| `burst` | An R or T burst | `burst` (`R` or `T`), `es_n0_db`, `pre_fec_ber`. R: `type`, `name`, `bytes`, `fields`. T: `units_good`, `units` |
+| `note` | A remark of the receiver | `name`, `detail` |
+
+The `fields` of a signal unit have units in their names (`frequency_mhz`,
+`longitude_east_deg`, `power_change_db`). DecSAT fills them for voice
+channel assignments, call announcements, call progress, data channel
+frequencies, the satellite's identification, and the first unit of user
+data. For the other types (for example `acknowledge` and `T channel
+assignment`) `fields` is empty, and the `bytes` hold all that the unit says.
+
+For example, to list the ACARS messages that have text:
+
+```bash
+jq -r 'select(.record=="acars" and .text!="") | [.seconds,.registration,.label,.text] | @tsv' dir/*_aero_*.jsonl
+```
+
+To list the aircraft positions (these come from R and T channels):
+
+```bash
+jq -c 'select(.ads_c) | {aes,flight,position:.ads_c.groups[0]}' dir/*_aero_*.jsonl
+```
 
 Make the VFO sufficiently wide:
 

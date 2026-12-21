@@ -7,8 +7,9 @@
 //! the carrier (P channel at 600, 1200 or 10500 bit/s, R and T bursts, a C
 //! voice channel at 8400 or 21000 bit/s), demodulates and decodes it, and
 //! sends what it finds as events. This module feeds it the VFO's samples,
-//! turns the events into log lines, plays the voice, and keeps the figures
-//! the card shows. Receive only.
+//! turns the events into log lines and, on Record, JSON records
+//! ([`crate::aero_record`]), plays the voice, and keeps the figures the card
+//! shows. Receive only.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -22,6 +23,8 @@ use decaero_core::su;
 use decaero_engine::channel::{self, ChannelStatus, Event, Kind, Request};
 use decsat_audio::player::{AudioPlayer, OutputKind};
 use decsat_core::Iq;
+
+use crate::aero_record::{Source, event_record};
 
 /// Log lines kept for the card.
 const LINES: usize = 300;
@@ -87,7 +90,7 @@ pub struct AeroView {
     pub line_count: u64,
     pub messages: u64,
     pub audio_error: Option<String>,
-    /// The log file while recording, and its size.
+    /// The file of JSON records while recording, and its size.
     pub recording: Option<(PathBuf, u64)>,
     /// One-line summary for the VFO list.
     pub message: String,
@@ -301,6 +304,8 @@ pub struct AeroSession {
     /// When (samples) a worker that stopped is started again.
     restart_at: Option<u64>,
     last: ChannelStatus,
+    /// The kind of channel the last signal unit or burst came on.
+    heard: Option<Kind>,
     lines: VecDeque<AeroLine>,
     line_count: u64,
     messages: u64,
@@ -345,6 +350,7 @@ impl AeroSession {
             seen: Arc::new(AtomicU64::new(0)),
             restart_at: None,
             last: ChannelStatus::new(1, 0.0, 0.0),
+            heard: None,
             lines: VecDeque::new(),
             line_count: 0,
             messages: 0,
@@ -433,158 +439,44 @@ impl AeroSession {
     /// Take what the worker has sent.
     fn drain(&mut self) {
         while let Ok(ev) = self.events.try_recv() {
-            match ev {
-                Event::Unit {
-                    kind,
-                    seconds,
-                    bytes,
-                    name,
-                    ..
-                } => {
-                    let meaning = su::p_meaning(&bytes);
-                    let (aes, ges) = match &meaning {
-                        su::Meaning::Aircraft { aes, ges } => (Some(*aes), Some(*ges)),
-                        su::Meaning::Assignment(a) => (Some(a.aes), Some(a.ges)),
-                        _ if kind == Kind::C && matches!(bytes[0], 0x30 | 0x60) => (
-                            Some(
-                                (u32::from(bytes[1]) << 16)
-                                    | (u32::from(bytes[2]) << 8)
-                                    | u32::from(bytes[3]),
-                            ),
-                            Some(bytes[4]),
-                        ),
-                        _ => (None, None),
-                    };
-                    let detail = match meaning {
-                        su::Meaning::Assignment(a) if kind != Kind::C => format!(
-                            "rx {:.4} MHz  tx {:.4} MHz{}",
-                            a.rx_mhz,
-                            a.tx_mhz,
-                            if a.spot_beam { "  spot beam" } else { "" }
-                        ),
-                        su::Meaning::Channel {
-                            ges, mhz, bit_rate, ..
-                        } if kind != Kind::C => {
-                            format!("GES {ges:02X}  {mhz:.4} MHz at {bit_rate} bit/s")
-                        }
-                        su::Meaning::Satellite {
-                            id,
-                            longitude,
-                            psmc_mhz,
-                        } if kind != Kind::C => format!(
-                            "satellite {id} at {longitude:.1}°E  Psmc {:.4} MHz",
-                            psmc_mhz[0]
-                        ),
-                        _ => match su::call_progress(&bytes) {
-                            Some(p) => format!("{}\n{}", p.describe(), hex(&bytes[..10])),
-                            None => hex(&bytes[..10]),
-                        },
-                    };
-                    // A call announced to an aircraft: what its voice
-                    // channel will carry.
-                    let (aes, ges, detail) =
-                        match su::announcement(&bytes).filter(|_| kind != Kind::C) {
-                            Some(a) => (
-                                Some(a.aes),
-                                Some(a.ges),
-                                format!("{}\n{detail}", a.describe()),
-                            ),
-                            None => (aes, ges, detail),
-                        };
-                    self.line(seconds, aes, ges, name.to_string(), detail, false);
-                }
-                Event::Acars {
-                    seconds,
-                    link,
-                    acars,
-                    ..
-                } => {
-                    // An aircraft's own text may hold an ADS-C report.
-                    let down = link
-                        .from_aircraft
-                        .then(|| decaero_core::adsc::parse(&acars.text));
-                    let title = format!(
-                        "ACARS {} label {} block {}{}",
-                        acars.registration,
-                        acars.label,
-                        acars.block_id,
-                        if acars.parity_ok {
-                            ""
-                        } else {
-                            " (parity error)"
-                        }
-                    );
-                    let mut text = acars.text;
-                    if let Some(d) = down.filter(|d| !d.groups.is_empty()) {
-                        text = format!("{}\nADS-C {}", text.trim_end(), d.describe());
-                    }
-                    self.line(seconds, Some(link.aes), Some(link.ges), title, text, true);
-                }
-                Event::Data {
-                    seconds,
-                    aes,
-                    ges,
-                    bytes,
-                    ..
-                } => self.line(
-                    seconds,
-                    Some(aes),
-                    Some(ges),
-                    format!("user data, {} octets", bytes.len()),
-                    hex(&bytes),
-                    true,
-                ),
-                Event::Assignment {
-                    seconds,
-                    assignment: a,
-                    ..
-                } => self.line(
-                    seconds,
-                    Some(a.aes),
-                    Some(a.ges),
-                    "voice channel assigned".into(),
-                    format!("rx {:.4} MHz  tx {:.4} MHz", a.rx_mhz, a.tx_mhz),
-                    true,
-                ),
-                Event::Voice { pcm, .. } => self.play(&pcm),
-                Event::Log {
-                    seconds,
-                    aes,
-                    ges,
-                    title,
-                    text,
-                    ..
-                } => self.line(seconds, aes, ges, title, text, false),
-                Event::RawVoice { .. } | Event::Found { .. } | Event::Closed { .. } => {}
+            if let Event::Unit { kind, .. } | Event::Log { kind, .. } = &ev {
+                self.heard = Some(*kind);
+            }
+            if let Event::Voice { pcm, .. } = &ev {
+                self.play(pcm);
+            }
+            if let Some(line) = line_of(&ev) {
+                self.record(&ev, &line);
+                self.keep(line);
             }
         }
     }
 
-    fn line(
-        &mut self,
-        seconds: f64,
-        aes: Option<u32>,
-        ges: Option<u8>,
-        title: String,
-        text: String,
-        message: bool,
-    ) {
-        let line = AeroLine {
-            seconds,
-            aes,
-            ges,
-            title,
-            text,
-            message,
+    /// While recording: the event as a JSON record on a line of its own.
+    fn record(&mut self, ev: &Event, line: &AeroLine) {
+        let last = &self.last;
+        let named =
+            (!matches!(last.kind, Kind::Searching) && !last.kind.stopped()).then_some(last.kind);
+        let from = Source {
+            // The status is the block's before; the events name theirs.
+            kind: self.heard.or(named),
+            c_bit_rate: (last.kind == Kind::C).then_some(if last.wide { 21_000 } else { 8400 }),
         };
-        if let Some((file, _, bytes)) = &mut self.log {
-            let text = format!("{}\n", describe(&line));
+        let Some((file, _, bytes)) = &mut self.log else {
+            return;
+        };
+        let words = in_a_line(line);
+        if let Some(v) = event_record(ev, from, line.aes, line.ges, &words) {
+            let text = format!("{v}\n");
             if file.write_all(text.as_bytes()).is_ok() {
                 *bytes += text.len() as u64;
             }
         }
+    }
+
+    fn keep(&mut self, line: AeroLine) {
         self.line_count += 1;
-        self.messages += u64::from(message);
+        self.messages += u64::from(line.message);
         self.lines.push_back(line);
         while self.lines.len() > LINES {
             self.lines.pop_front();
@@ -614,14 +506,16 @@ impl AeroSession {
         }
     }
 
-    /// Write the log lines to a text file in `dir` while `on`.
+    /// Write what the channel carries to `dir` while `on`: a file
+    /// `{tag}_aero_{unix time}.jsonl`, a JSON record a line (see
+    /// [`event_record`]).
     pub fn set_recording(&mut self, on: bool, dir: &Path, tag: &str) {
         match (on, self.log.is_some()) {
             (true, false) => {
                 let stamp = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
-                let path = dir.join(format!("{tag}_aero_{stamp}.txt"));
+                let path = dir.join(format!("{tag}_aero_{stamp}.jsonl"));
                 let _ = std::fs::create_dir_all(dir);
                 if let Ok(f) = std::fs::File::create(&path) {
                     self.log = Some((f, path, 0));
@@ -709,16 +603,156 @@ impl AeroSession {
     }
 }
 
-/// A log line as text: time, who, what.
-pub fn describe(l: &AeroLine) -> String {
-    let who = match (l.aes, l.ges) {
-        (Some(a), Some(g)) => format!(" AES {a:06X} GES {g:02X}"),
-        (Some(a), None) => format!(" AES {a:06X}"),
-        (None, Some(g)) => format!(" GES {g:02X}"),
-        _ => String::new(),
+/// An event in words, for the log; `None` for one that has no line.
+fn line_of(ev: &Event) -> Option<AeroLine> {
+    let new = |seconds, aes, ges, title, text, message| AeroLine {
+        seconds,
+        aes,
+        ges,
+        title,
+        text,
+        message,
     };
-    let body = l.text.trim_end().replace('\n', "\n    ");
-    format!("{:9.2}s{who}  {}\n    {body}", l.seconds, l.title)
+    Some(match ev {
+        Event::Unit {
+            kind,
+            seconds,
+            bytes,
+            name,
+            ..
+        } => {
+            let meaning = su::p_meaning(bytes);
+            let (aes, ges) = match &meaning {
+                su::Meaning::Aircraft { aes, ges } => (Some(*aes), Some(*ges)),
+                su::Meaning::Assignment(a) => (Some(a.aes), Some(a.ges)),
+                _ if *kind == Kind::C && matches!(bytes[0], 0x30 | 0x60) => (
+                    Some(
+                        (u32::from(bytes[1]) << 16)
+                            | (u32::from(bytes[2]) << 8)
+                            | u32::from(bytes[3]),
+                    ),
+                    Some(bytes[4]),
+                ),
+                _ => (None, None),
+            };
+            let detail = match meaning {
+                su::Meaning::Assignment(a) if *kind != Kind::C => format!(
+                    "rx {:.4} MHz  tx {:.4} MHz{}",
+                    a.rx_mhz,
+                    a.tx_mhz,
+                    if a.spot_beam { "  spot beam" } else { "" }
+                ),
+                su::Meaning::Channel {
+                    ges, mhz, bit_rate, ..
+                } if *kind != Kind::C => {
+                    format!("GES {ges:02X}  {mhz:.4} MHz at {bit_rate} bit/s")
+                }
+                su::Meaning::Satellite {
+                    id,
+                    longitude,
+                    psmc_mhz,
+                } if *kind != Kind::C => format!(
+                    "satellite {id} at {longitude:.1}°E  Psmc {:.4} MHz",
+                    psmc_mhz[0]
+                ),
+                _ => match su::call_progress(bytes) {
+                    Some(p) => format!("{}\n{}", p.describe(), hex(&bytes[..10])),
+                    None => hex(&bytes[..10]),
+                },
+            };
+            // A call announced to an aircraft: what its voice
+            // channel will carry.
+            let (aes, ges, detail) = match su::announcement(bytes).filter(|_| *kind != Kind::C) {
+                Some(a) => (
+                    Some(a.aes),
+                    Some(a.ges),
+                    format!("{}\n{detail}", a.describe()),
+                ),
+                None => (aes, ges, detail),
+            };
+            new(*seconds, aes, ges, name.to_string(), detail, false)
+        }
+        Event::Acars {
+            seconds,
+            link,
+            acars,
+            ..
+        } => {
+            // An aircraft's own text may hold an ADS-C report.
+            let down = link
+                .from_aircraft
+                .then(|| decaero_core::adsc::parse(&acars.text));
+            let title = format!(
+                "ACARS {} label {} block {}{}",
+                acars.registration,
+                acars.label,
+                acars.block_id,
+                if acars.parity_ok {
+                    ""
+                } else {
+                    " (parity error)"
+                }
+            );
+            let mut text = acars.text.clone();
+            if let Some(d) = down.filter(|d| !d.groups.is_empty()) {
+                text = format!("{}\nADS-C {}", text.trim_end(), d.describe());
+            }
+            new(*seconds, Some(link.aes), Some(link.ges), title, text, true)
+        }
+        Event::Data {
+            seconds,
+            aes,
+            ges,
+            bytes,
+            ..
+        } => new(
+            *seconds,
+            Some(*aes),
+            Some(*ges),
+            format!("user data, {} octets", bytes.len()),
+            hex(bytes),
+            true,
+        ),
+        Event::Assignment {
+            seconds,
+            assignment: a,
+            ..
+        } => new(
+            *seconds,
+            Some(a.aes),
+            Some(a.ges),
+            "voice channel assigned".into(),
+            format!("rx {:.4} MHz  tx {:.4} MHz", a.rx_mhz, a.tx_mhz),
+            true,
+        ),
+        Event::Log {
+            seconds,
+            aes,
+            ges,
+            title,
+            text,
+            ..
+        } => new(*seconds, *aes, *ges, title.clone(), text.clone(), false),
+        Event::Voice { .. }
+        | Event::RawVoice { .. }
+        | Event::Found { .. }
+        | Event::Closed { .. } => return None,
+    })
+}
+
+/// What a log line says, without its time and who, on one line.
+fn in_a_line(l: &AeroLine) -> String {
+    let body: Vec<&str> = l
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if body.is_empty() {
+        l.title.clone()
+    } else {
+        format!("{} · {}", l.title, body.join(" / "))
+    }
 }
 
 #[cfg(test)]
@@ -895,18 +929,59 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn lines_read_as_text() {
-        let l = AeroLine {
+    fn a_line_in_words() {
+        let mut l = AeroLine {
             seconds: 12.5,
             aes: Some(0x8963E6),
             ges: Some(0x90),
             title: "ACARS A6-EDA label H1 block 2".into(),
-            text: "line one\nline two\n".into(),
+            text: "line one\r\n\r\n line two\n".into(),
             message: true,
         };
         assert_eq!(
-            describe(&l),
-            "    12.50s AES 8963E6 GES 90  ACARS A6-EDA label H1 block 2\n    line one\n    line two"
+            in_a_line(&l),
+            "ACARS A6-EDA label H1 block 2 · line one / line two"
         );
+        l.text = "\r\n".into();
+        assert_eq!(in_a_line(&l), l.title);
+    }
+
+    /// Record writes a JSON record a line, and the text is in the card only.
+    #[test]
+    fn record_writes_json_lines() {
+        let dir = std::env::temp_dir().join(format!("decsat-aero-{}", std::process::id()));
+        let mut s = AeroSession::new(48_000.0, 10_000.0);
+        s.set_recording(true, &dir, "t");
+        let mut bytes = [0u8; 12];
+        bytes[..5].copy_from_slice(&[0x62, 0x04, 0x00, 0x62, 0xD0]);
+        for seconds in [1.0, 2.0] {
+            s.events_tx
+                .send(Event::Unit {
+                    channel: 1,
+                    kind: Kind::P(1200),
+                    seconds,
+                    bytes,
+                    name: "acknowledge",
+                })
+                .unwrap();
+        }
+        s.push(&[], true);
+        let v = s.view();
+        assert_eq!(v.line_count, 2);
+        let (path, size) = v.recording.expect("recording");
+        assert_eq!(path.extension().unwrap(), "jsonl");
+        s.set_recording(false, &dir, "t");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(text.len() as u64, size);
+        let recs: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0]["aes"], "040062");
+        assert_eq!(recs[0]["bit_rate"], 1200);
+        assert_eq!(recs[0]["direction"], "to_aircraft");
+        assert_eq!(recs[1]["seconds"], 2.0);
     }
 }
