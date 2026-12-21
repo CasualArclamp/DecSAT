@@ -6680,4 +6680,23 @@ in words too.
   records and ADS-C.
 - **Not done:** the fields of acknowledgements, T channel assignments, the
   log-on units and most system tables (DecAero does not decode them, and
-  their bytes are kept); CPDLC text is not decoded.
+  their bytes are kept).
+
+## CPDLC and ADS-C requests in the Aero records (2026-12-21)
+
+ACARS records have the controller-pilot messages (FANS-1/A CPDLC) and the
+ground's ADS-C requests decoded, in `cpdlc` and `ads_c`, and the log and the
+card show them in words. Before, both were hex in the text.
+
+- **No C library.** The CPDLC grammar is a table, `cpdlc_schema.txt`, made
+  from libacars' source (MIT) by `scripts/cpdlc_schema.py`; `cpdlc.rs` reads
+  any message by it. `ats.rs` has the wrapper, its checksum, the ADS-C
+  requests, and joins messages of several ACARS blocks.
+- **Checked against libacars 2.2.0**: 6240 random messages, 20 of each of
+  the 312 elements up and down, the same in all 46 260 values; 4000 random
+  ADS-C requests, all the same. (That comparison is not in the tests: it
+  needs libacars.)
+- **On air:** all 11 CPDLC messages and 8 ADS-C requests of the 60 s capture
+  at 1545.303 MHz, all ground to aircraft.
+- **Not tested on air:** aircraft to ground, and messages of several blocks.
+- **Not done:** AFN log-ons (label A0) stay as text.

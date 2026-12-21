@@ -87,11 +87,45 @@ A field that is not known, or that does not apply, is null.
 
 | `record` | What it is | Its fields |
 |---|---|---|
-| `acars` | An ACARS message, complete | `registration`, `label`, `label_name` (the common labels in words), `text`, `block_id`, `acknowledges_block`, `more_to_come` (the message continues in the next block), `mode`, `parity_ok`, `q_no`, `ref_no`. From an aircraft also `flight` and `ads_c` (`groups`: position, speed, weather, waypoints) |
+| `acars` | An ACARS message, complete | `registration`, `label`, `label_name` (the common labels in words), `text`, `block_id`, `acknowledges_block`, `more_to_come` (the message continues in the next block), `mode`, `parity_ok`, `q_no`, `ref_no`, `cpdlc` and `ads_c` (see below). From an aircraft also `flight` |
 | `signal_unit` | One signal unit with a good checksum | `type` (a number), `name`, `bytes` (hex, without the checksum), `fields` |
 | `user_data` | User data that is not ACARS | `octets`, `bytes` |
 | `burst` | An R or T burst | `burst` (`R` or `T`), `es_n0_db`, `pre_fec_ber`. R: `type`, `name`, `bytes`, `fields`. T: `units_good`, `units` |
 | `note` | A remark of the receiver | `name`, `detail` |
+
+`cpdlc` is a message between a controller and a pilot (FANS-1/A). It has
+the `facility` (the data link address of the control centre), the `type`
+(`AT1` message, `CR1` connect request, `CC1` connect confirm, `DR1`
+disconnect request), `msg_id`, `reply_to_msg_id`, the `timestamp` (UTC) and
+the `elements`. Each element has its number in the standard (`id`), its
+`text` in words, and its `values`:
+
+```json
+"cpdlc": {
+  "facility": "OAKODYA", "type": "AT1", "timestamp": "15:59:08", "msg_id": 9,
+  "elements": [{
+    "id": "uM117",
+    "text": "CONTACT CZVR center 134.600 MHz",
+    "values": {
+      "frequency": { "frequency_vhf_mhz": 134.6 },
+      "icao_unit_name": {
+        "icao_facility_identification": { "icao_facility_designation": "CZVR" },
+        "icao_facility_function": "center"
+      }
+    }
+  }]
+}
+```
+
+`ads_c` is about position reports. To an aircraft, its `groups` are what the
+ground asks for: `report_every_s` (0 is one report, now), the data to
+`include`, and `report_when` (off the route, out of an altitude range, at a
+waypoint). From an aircraft, its `groups` are the report: position, speed,
+weather, waypoints.
+
+DecSAT puts a message of more than one ACARS block together, and gives it in
+the record of the last block (`acars_blocks`). If `checksum_ok` is false, a
+block was lost or damaged, and DecSAT does not decode the message.
 
 The `fields` of a signal unit have units in their names (`frequency_mhz`,
 `longitude_east_deg`, `power_change_db`). DecSAT fills them for voice
@@ -106,10 +140,16 @@ For example, to list the ACARS messages that have text:
 jq -r 'select(.record=="acars" and .text!="") | [.seconds,.registration,.label,.text] | @tsv' dir/*_aero_*.jsonl
 ```
 
+To list what controllers and pilots say to each other:
+
+```bash
+jq -r 'select(.cpdlc.elements) | [.cpdlc.timestamp,.registration,.cpdlc.facility,(.cpdlc.elements|map(.text)|join(". "))] | @tsv' dir/*_aero_*.jsonl
+```
+
 To list the aircraft positions (these come from R and T channels):
 
 ```bash
-jq -c 'select(.ads_c) | {aes,flight,position:.ads_c.groups[0]}' dir/*_aero_*.jsonl
+jq -c 'select(.ads_c and .direction=="from_aircraft") | {aes,flight,position:.ads_c.groups[0]}' dir/*_aero_*.jsonl
 ```
 
 Make the VFO sufficiently wide:

@@ -1,0 +1,538 @@
+# FANS-1/A CPDLC (RTCA DO-219), one type a line. Made by scripts/cpdlc_schema.py
+# from libacars; do not edit.
+#
+# libacars: Copyright (c) 2018-2026 Tomasz Lemiech, MIT License: permission is
+# granted, free of charge, to any person obtaining a copy of this software to
+# deal in it without restriction, provided that this copyright notice and
+# permission notice are included. It is provided "as is", without warranty of
+# any kind.
+#
+# NAME int LOW HIGH [SCALE [UNIT]]    NAME enum VALUE...    NAME bool
+# NAME ia5|digits LOW HIGH (length)   NAME of LOW HIGH TYPE (count)
+# NAME seq FIELD[?]:TYPE...           NAME choice FIELD:TYPE...
+# NAME is TYPE                        = ELEMENT the message in words
+ATCDownlinkMessage seq atc_message_header:ATCMessageHeader atc_downlink_msg_element_id:ATCDownlinkMsgElementId atc_downlink_msg_element_id?:ATCDownlinkMsgElementIdSequence
+ATCDownlinkMsgElementId choice dM0:NULL dM1:NULL dM2:NULL dM3:NULL dM4:NULL dM5:NULL dM6:Altitude dM7:AltitudeAltitude dM8:Altitude dM9:Altitude dM10:Altitude dM11:PositionAltitude dM12:PositionAltitude dM13:TimeAltitude dM14:TimeAltitude dM15:DistanceOffsetDirection dM16:PositionDistanceOffsetDirection dM17:TimeDistanceOffsetDirection dM18:Speed dM19:SpeedSpeed dM20:NULL dM21:Frequency dM22:Position dM23:ProcedureName dM24:RouteClearance dM25:NULL dM26:PositionRouteClearance dM27:DistanceOffsetDirection dM28:Altitude dM29:Altitude dM30:Altitude dM31:Position dM32:Altitude dM33:Position dM34:Speed dM35:Degrees dM36:Degrees dM37:Altitude dM38:Altitude dM39:Speed dM40:RouteClearance dM41:NULL dM42:Position dM43:Time dM44:Position dM45:Position dM46:Time dM47:BeaconCode dM48:PositionReport dM49:Speed dM50:SpeedSpeed dM51:NULL dM52:NULL dM53:NULL dM54:Altitude dM55:NULL dM56:NULL dM57:RemainingFuelRemainingSouls dM58:NULL dM59:PositionRouteClearance dM60:DistanceOffsetDirection dM61:Altitude dM62:ErrorInformation dM63:NULL dM64:ICAOfacilityDesignation dM65:NULL dM66:NULL dM67:FreeText dM68:FreeText dM69:NULL dM70:Degrees dM71:Degrees dM72:Altitude dM73:VersionNumber dM74:NULL dM75:NULL dM76:AltitudeAltitude dM77:AltitudeAltitude dM78:TimeDistanceToFromPosition dM79:ATISCode dM80:DistanceOffsetDirection dM81:NULL dM82:NULL dM83:NULL dM84:NULL dM85:NULL dM86:NULL dM87:NULL dM88:NULL dM89:NULL dM90:NULL dM91:NULL dM92:NULL dM93:NULL dM94:NULL dM95:NULL dM96:NULL dM97:NULL dM98:NULL dM99:NULL dM100:NULL dM101:NULL dM102:NULL dM103:NULL dM104:NULL dM105:NULL dM106:NULL dM107:NULL dM108:NULL dM109:NULL dM110:NULL dM111:NULL dM112:NULL dM113:NULL dM114:NULL dM115:NULL dM116:NULL dM117:NULL dM118:NULL dM119:NULL dM120:NULL dM121:NULL dM122:NULL dM123:NULL dM124:NULL dM125:NULL dM126:NULL dM127:NULL dM128:NULL
+ATCDownlinkMsgElementIdSequence of 1 4 ATCDownlinkMsgElementId
+ATCMessageHeader seq msg_identification_number:MsgIdentificationNumber msg_reference_number?:MsgReferenceNumber timestamp?:Timestamp
+ATCUplinkMessage seq atc_message_header:ATCMessageHeader atc_uplink_msg_element_id:ATCUplinkMsgElementId atc_uplink_msg_element_id?:ATCUplinkMsgElementIdSequence
+ATCUplinkMsgElementId choice uM0:NULL uM1:NULL uM2:NULL uM3:NULL uM4:NULL uM5:NULL uM6:Altitude uM7:Time uM8:Position uM9:Time uM10:Position uM11:Time uM12:Position uM13:TimeAltitude uM14:PositionAltitude uM15:TimeAltitude uM16:PositionAltitude uM17:TimeAltitude uM18:PositionAltitude uM19:Altitude uM20:Altitude uM21:TimeAltitude uM22:PositionAltitude uM23:Altitude uM24:TimeAltitude uM25:PositionAltitude uM26:AltitudeTime uM27:AltitudePosition uM28:AltitudeTime uM29:AltitudePosition uM30:AltitudeAltitude uM31:AltitudeAltitude uM32:AltitudeAltitude uM33:Altitude uM34:Altitude uM35:Altitude uM36:Altitude uM37:Altitude uM38:Altitude uM39:Altitude uM40:Altitude uM41:Altitude uM42:PositionAltitude uM43:PositionAltitude uM44:PositionAltitude uM45:PositionAltitude uM46:PositionAltitude uM47:PositionAltitude uM48:PositionAltitude uM49:PositionAltitude uM50:PositionAltitudeAltitude uM51:PositionTime uM52:PositionTime uM53:PositionTime uM54:PositionTimeTime uM55:PositionSpeed uM56:PositionSpeed uM57:PositionSpeed uM58:PositionTimeAltitude uM59:PositionTimeAltitude uM60:PositionTimeAltitude uM61:PositionAltitudeSpeed uM62:TimePositionAltitude uM63:TimePositionAltitudeSpeed uM64:DistanceOffsetDirection uM65:PositionDistanceOffsetDirection uM66:TimeDistanceOffsetDirection uM67:NULL uM68:Position uM69:Time uM70:Position uM71:Time uM72:NULL uM73:PredepartureClearance uM74:Position uM75:Position uM76:TimePosition uM77:PositionPosition uM78:AltitudePosition uM79:PositionRouteClearance uM80:RouteClearance uM81:ProcedureName uM82:DistanceOffsetDirection uM83:PositionRouteClearance uM84:PositionProcedureName uM85:RouteClearance uM86:PositionRouteClearance uM87:Position uM88:PositionPosition uM89:TimePosition uM90:AltitudePosition uM91:HoldClearance uM92:PositionAltitude uM93:Time uM94:DirectionDegrees uM95:DirectionDegrees uM96:NULL uM97:PositionDegrees uM98:DirectionDegrees uM99:ProcedureName uM100:TimeSpeed uM101:PositionSpeed uM102:AltitudeSpeed uM103:TimeSpeedSpeed uM104:PositionSpeedSpeed uM105:AltitudeSpeedSpeed uM106:Speed uM107:NULL uM108:Speed uM109:Speed uM110:SpeedSpeed uM111:Speed uM112:Speed uM113:Speed uM114:Speed uM115:Speed uM116:NULL uM117:ICAOUnitNameFrequency uM118:PositionICAOUnitNameFrequency uM119:TimeICAOunitnameFrequency uM120:ICAOUnitNameFrequency uM121:PositionICAOUnitNameFrequency uM122:TimeICAOunitnameFrequency uM123:BeaconCode uM124:NULL uM125:NULL uM126:NULL uM127:NULL uM128:Altitude uM129:Altitude uM130:Position uM131:NULL uM132:NULL uM133:NULL uM134:NULL uM135:NULL uM136:NULL uM137:NULL uM138:NULL uM139:NULL uM140:NULL uM141:NULL uM142:NULL uM143:NULL uM144:NULL uM145:NULL uM146:NULL uM147:NULL uM148:Altitude uM149:AltitudePosition uM150:AltitudeTime uM151:Speed uM152:DistanceOffsetDirection uM153:Altimeter uM154:NULL uM155:Position uM156:NULL uM157:Frequency uM158:ATISCode uM159:ErrorInformation uM160:ICAOfacilityDesignation uM161:NULL uM162:NULL uM163:ICAOFacilityDesignationTp4Table uM164:NULL uM165:NULL uM166:NULL uM167:NULL uM168:NULL uM169:FreeText uM170:FreeText uM171:VerticalRate uM172:VerticalRate uM173:VerticalRate uM174:VerticalRate uM175:Altitude uM176:NULL uM177:NULL uM178:NULL uM179:NULL uM180:AltitudeAltitude uM181:ToFromPosition uM182:NULL
+ATCUplinkMsgElementIdSequence of 1 4 ATCUplinkMsgElementId
+ATISCode ia5 1 1
+ATWAlongTrackWaypoint seq position:Position atw_distance:ATWDistance speed?:Speed atw_altitude_sequence?:ATWAltitudeSequence
+ATWAlongTrackWaypointSequence of 1 8 ATWAlongTrackWaypoint
+ATWAltitude seq atw_altitude_tolerance:ATWAltitudeTolerance altitude:Altitude
+ATWAltitudeSequence of 1 2 ATWAltitude
+ATWAltitudeTolerance enum at at_or_above at_or_below
+ATWDistance seq atw_distance_tolerance:ATWDistanceTolerance distance:Distance
+ATWDistanceTolerance enum plus minus
+AircraftEquipmentCode seq com_nav_approach_equipment_available:COMNAVApproachEquipmentAvailable com_nav_equipment_status?:COMNAVEquipmentStatusSequence ssr_equipment_available:SSREquipmentAvailable
+AircraftFlightIdentification ia5 2 7
+AircraftType ia5 2 5
+Airport ia5 4 4
+AirportDeparture is Airport
+AirportDestination is Airport
+AirwayIdentifier ia5 1 5
+AirwayIntercept ia5 1 5
+Altimeter choice altimeter_english:AltimeterEnglish altimeter_metric:AltimeterMetric
+AltimeterEnglish int 2200 3200 0.01 inHg
+AltimeterMetric int 7500 12500 0.1 hPa
+Altitude choice altitude_qnh:AltitudeQNH altitude_qnh_meters:AltitudeQNHMeters altitude_qfe:AltitudeQFE altitude_qfe_meters:AltitudeQFEMeters altitude_gnss_feet:AltitudeGNSSFeet altitude_gnss_meters:AltitudeGNSSMeters altitude_flight_level:AltitudeFlightLevel altitude_flight_level_metric:AltitudeFlightLevelMetric
+AltitudeAltitude of 2 2 Altitude
+AltitudeFlightLevel int 30 600
+AltitudeFlightLevelMetric int 100 2000 10 m
+AltitudeGNSSFeet int 0 150000 1 ft
+AltitudeGNSSMeters int 0 50000 1 m
+AltitudePosition seq altitude:Altitude position:Position
+AltitudeQFE int 0 2100 10 ft
+AltitudeQFEMeters int 0 7000 1 m
+AltitudeQNH int 0 2500 10 ft
+AltitudeQNHMeters int 0 16000 1 m
+AltitudeRestriction is Altitude
+AltitudeSpeed seq altitude:Altitude speed:Speed
+AltitudeSpeedSpeed seq altitude:Altitude speed:SpeedSpeed
+AltitudeTime seq altitude:Altitude time:Time
+BeaconCode of 4 4 BeaconCodeOctalDigit
+BeaconCodeOctalDigit int 0 7
+COMNAVApproachEquipmentAvailable bool
+COMNAVEquipmentStatus enum loran_a loran_c dme decca adf gnss hf_rtf inertial_navigation ils omega vor doppler rnav_route_equipment tacan uhf_rtf vhf_rtf
+COMNAVEquipmentStatusSequence of 1 16 COMNAVEquipmentStatus
+DegreeIncrement int 1 20 1 deg
+Degrees choice degrees_magnetic:DegreesMagnetic degrees_true:DegreesTrue
+DegreesMagnetic int 1 360 1 deg
+DegreesTrue int 1 360 1 deg
+Direction enum left right either_side north south east west north_east north_west south_east south_west
+DirectionDegrees seq direction:Direction degrees:Degrees
+Distance choice distance_nm:DistanceNm distance_km:DistanceKm
+DistanceKm int 1 1024 1 km
+DistanceNm int 0 9999 0.1 nm
+DistanceOffset choice distance_offset_nm:DistanceOffsetNm distance_offset_km:DistanceOffsetKm
+DistanceOffsetDirection seq distance_offset:DistanceOffset direction:Direction
+DistanceOffsetKm int 1 256 1 km
+DistanceOffsetNm int 1 128 1 nm
+EFCtime is Time
+ErrorInformation enum application_error duplicate_msg_identification_number unrecognized_msg_reference_number end_service_with_pending_msgs end_service_with_no_valid_response insufficient_msg_storage_capacity no_available_msg_identification_number commanded_termination insufficient_data unexpected_data invalid_data reserved_error_msg_1 reserved_error_msg_2 reserved_error_msg_3 reserved_error_msg_4 reserved_error_msg_5 reserved_error_msg_6
+FixName ia5 1 5
+FixNext is Position
+FixNextPlusOne is Position
+FreeText ia5 1 256
+Frequency choice frequency_hf:Frequencyhf frequency_vhf:Frequencyvhf frequency_uhf:Frequencyuhf frequency_sat_channel:Frequencysatchannel
+FrequencyDeparture is Frequencyvhf
+Frequencyhf int 2850 28000 1 kHz
+Frequencysatchannel digits 12 12
+Frequencyuhf int 225000 399975 0.001 MHz
+Frequencyvhf int 117000 138000 0.001 MHz
+HoldClearance seq position:Position altitude:Altitude degrees:Degrees direction:Direction leg_type?:LegType
+Holdatwaypoint seq position:Position hold_at_waypoint_speed_low?:HoldatwaypointSpeedLow atw_altitude?:ATWAltitude hold_at_waypoint_speed_high?:HoldatwaypointSpeedHigh direction?:Direction degrees?:Degrees efc_time?:EFCtime leg_type?:LegType
+HoldatwaypointSequence of 1 8 Holdatwaypoint
+HoldatwaypointSpeedHigh is Speed
+HoldatwaypointSpeedLow is Speed
+ICAOFacilityDesignationTp4Table seq icao_facility_designation:ICAOfacilityDesignation tp4_table:Tp4table
+ICAOFacilityFunction enum center approach tower final ground_control clearance_delivery departure control
+ICAOFacilityIdentification choice icao_facility_designation:ICAOfacilityDesignation icao_facility_name:ICAOFacilityName
+ICAOFacilityName ia5 3 18
+ICAOUnitName seq icao_facility_identification:ICAOFacilityIdentification icao_facility_function:ICAOFacilityFunction
+ICAOUnitNameFrequency seq icao_unit_name:ICAOUnitName frequency:Frequency
+ICAOfacilityDesignation ia5 4 4
+Icing enum trace light moderate severe
+InterceptCourseFrom seq intercept_course_from_selection:InterceptCourseFromSelection degrees:Degrees
+InterceptCourseFromSelection choice published_identifier:PublishedIdentifier latitude_longitude:LatitudeLongitude place_bearing_place_bearing:PlaceBearingPlaceBearing place_bearing_distance:PlaceBearingDistance
+InterceptCourseFromSequence of 1 4 InterceptCourseFrom
+LatLonReportingPoints choice latitude_reporting_points:LatitudeReportingPoints longitude_reporting_points:LongitudeReportingPoints
+Latitude seq latitude_degrees:LatitudeDegrees minutes_lat_lon?:MinutesLatLon latitude_direction:LatitudeDirection
+LatitudeDegrees int 0 90 1 deg
+LatitudeDirection enum north south
+LatitudeLongitude seq latitude:Latitude longitude:Longitude
+LatitudeLongitudeSequence of 1 128 LatitudeLongitude
+LatitudeReportingPoints seq latitude_direction:LatitudeDirection latitude_degrees:LatitudeDegrees
+LegDistance choice leg_distance_english:LegDistanceEnglish leg_distance_metric:LegDistanceMetric
+LegDistanceEnglish int 1 999 0.1 nm
+LegDistanceMetric int 1 128 1 km
+LegTime int 1 99 0.1 min
+LegType choice leg_distance:LegDistance leg_time:LegTime
+Longitude seq longitude_degrees:LongitudeDegrees minutes_lat_lon?:MinutesLatLon longitude_direction:LongitudeDirection
+LongitudeDegrees int 0 180 1 deg
+LongitudeDirection enum east west
+LongitudeReportingPoints seq longitude_direction:LongitudeDirection longitude_degrees:LongitudeDegrees
+MinutesLatLon int 0 599
+MsgIdentificationNumber int 0 63
+MsgReferenceNumber int 0 63
+Navaid ia5 1 4
+PDCrevision int 1 16
+PlaceBearing seq fix_name:FixName latitude_longitude?:LatitudeLongitude degrees:Degrees
+PlaceBearingDistance seq fix_name:FixName latitude_longitude?:LatitudeLongitude degrees:Degrees distance:Distance
+PlaceBearingPlaceBearing of 2 2 PlaceBearing
+Position choice fix_name:FixName navaid:Navaid airport:Airport latitude_longitude:LatitudeLongitude place_bearing_distance:PlaceBearingDistance
+PositionAltitude seq position:Position altitude:Altitude
+PositionAltitudeAltitude seq position:Position altitude:AltitudeAltitude
+PositionAltitudeSpeed seq position:Position altitude:Altitude speed:Speed
+PositionCurrent is Position
+PositionDegrees seq position:Position degrees:Degrees
+PositionDistanceOffsetDirection seq position:Position distance_offset:DistanceOffset direction:Direction
+PositionICAOUnitNameFrequency seq position:Position icao_unit_name:ICAOUnitName frequency:Frequency
+PositionPosition of 2 2 Position
+PositionProcedureName seq position:Position procedure_name:ProcedureName
+PositionReport seq position_current:PositionCurrent time_at_position_current:TimeAtPositionCurrent altitude:Altitude fix_next?:FixNext time_eta_at_fix_next?:TimeEtaAtFixNext fix_next_plus_one?:FixNextPlusOne time_eta_destination?:TimeEtaDestination remaining_fuel?:RemainingFuel temperature?:Temperature winds?:Winds turbulence?:Turbulence icing?:Icing speed?:Speed speed_ground?:SpeedGround vertical_change?:VerticalChange track_angle?:TrackAngle true_heading?:Trueheading distance?:Distance supplementary_information?:SupplementaryInformation reported_waypoint_position?:ReportedWaypointPosition reported_waypoint_time?:ReportedWaypointTime reported_waypoint_altitude?:ReportedWaypointAltitude
+PositionRouteClearance seq position:Position route_clearance:RouteClearance
+PositionSpeed seq position:Position speed:Speed
+PositionSpeedSpeed seq position:Position speed:SpeedSpeed
+PositionTime seq position:Position time:Time
+PositionTimeAltitude seq position:Position time:Time altitude:Altitude
+PositionTimeTime seq position:Position time:TimeTime
+PredepartureClearance seq aircraft_flight_identification:AircraftFlightIdentification aircraft_type?:AircraftType aircraft_equipment_code?:AircraftEquipmentCode time_departure_edct:TimeDepartureEdct route_clearance:RouteClearance altitude_restriction?:AltitudeRestriction frequency_departure:FrequencyDeparture beacon_code:BeaconCode pdc_revision:PDCrevision
+Procedure ia5 1 6
+ProcedureApproach is ProcedureName
+ProcedureArrival is ProcedureName
+ProcedureDeparture is ProcedureName
+ProcedureName seq procedure_type:ProcedureType procedure:Procedure procedure_transition?:ProcedureTransition
+ProcedureTransition ia5 1 5
+ProcedureType enum arrival approach departure
+PublishedIdentifier seq fix_name:FixName latitude_longitude?:LatitudeLongitude
+RTARequiredTimeArrival seq position:Position rta_time:RTATime rta_tolerance?:RTATolerance
+RTARequiredTimeArrivalSequence of 1 32 RTARequiredTimeArrival
+RTATime seq time:Time time_tolerance:TimeTolerance
+RTATolerance int 1 150 0.1 min
+RemainingFuel seq hours:Timehours minutes:Timeminutes
+RemainingFuelRemainingSouls seq remaining_fuel:RemainingFuel remaining_souls:RemainingSouls
+RemainingSouls int 1 1024
+ReportedWaypointAltitude is Altitude
+ReportedWaypointPosition is Position
+ReportedWaypointTime is Time
+ReportingPoints seq lat_lon_reporting_points:LatLonReportingPoints degree_increment?:DegreeIncrement
+RouteClearance seq airport_departure?:AirportDeparture airport_destination?:AirportDestination runway_departure?:RunwayDeparture procedure_departure?:ProcedureDeparture runway_arrival?:RunwayArrival procedure_approach?:ProcedureApproach procedure_arrival?:ProcedureArrival airway_intercept?:AirwayIntercept route_information?:RouteInformationSequence route_information_additional?:RouteInformationAdditional
+RouteInformation choice published_identifier:PublishedIdentifier latitude_longitude:LatitudeLongitude place_bearing_place_bearing:PlaceBearingPlaceBearing place_bearing_distance:PlaceBearingDistance airway_identifier:AirwayIdentifier track_detail:TrackDetail
+RouteInformationAdditional seq atw_along_track_waypoint_sequence?:ATWAlongTrackWaypointSequence reporting_points?:ReportingPoints intercept_course_from_sequence?:InterceptCourseFromSequence hold_at_waypoint_sequence?:HoldatwaypointSequence waypoint_speed_altitude_sequence?:WaypointSpeedAltitudesequence rta_required_time_arrival_sequence?:RTARequiredTimeArrivalSequence
+RouteInformationSequence of 1 128 RouteInformation
+Runway seq runway_direction:RunwayDirection runway_configuration:RunwayConfiguration
+RunwayArrival is Runway
+RunwayConfiguration enum left right center none
+RunwayDeparture is Runway
+RunwayDirection int 1 36
+SSREquipmentAvailable enum nil transponder_mode_a transponder_mode_a_and_c transponder_mode_s transponder_mode_spa transponder_mode_sid transponder_mode_spaid
+Speed choice speed_indicated:SpeedIndicated speed_indicated_metric:SpeedIndicatedMetric speed_true:SpeedTrue speed_true_metric:SpeedTrueMetric speed_ground:SpeedGround speed_ground_metric:SpeedGroundMetric speed_mach:SpeedMach speed_mach_large:SpeedMachLarge
+SpeedGround int 7 70 10 kts
+SpeedGroundMetric int 10 265 10 km/h
+SpeedIndicated int 7 38 10 kts
+SpeedIndicatedMetric int 10 137 10 km/h
+SpeedMach int 61 92 0.01
+SpeedMachLarge int 93 604 0.01
+SpeedSpeed of 2 2 Speed
+SpeedTrue int 7 70 10 kts
+SpeedTrueMetric int 10 137 10 km/h
+SupplementaryInformation is FreeText
+Temperature choice temperature_c:TemperatureC temperature_f:TemperatureF
+TemperatureC int -80 47 1 C
+TemperatureF int -105 150 1 F
+Time seq hours:Timehours minutes:Timeminutes
+TimeAltitude seq time:Time altitude:Altitude
+TimeAtPositionCurrent is Time
+TimeDepartureEdct is Time
+TimeDistanceOffsetDirection seq time:Time distance_offset:DistanceOffset direction:Direction
+TimeDistanceToFromPosition seq time:Time distance:Distance to_from:ToFrom position:Position
+TimeEtaAtFixNext is Time
+TimeEtaDestination is Time
+TimeICAOunitnameFrequency seq time:Time icao_unit_name:ICAOUnitName frequency:Frequency
+TimePosition seq time:Time position:Position
+TimePositionAltitude seq time:Time position:Position altitude:Altitude
+TimePositionAltitudeSpeed seq time:Time position:Position altitude:Altitude speed:Speed
+TimeSeconds int 0 59
+TimeSpeed seq time:Time speed:Speed
+TimeSpeedSpeed seq time:Time speed:SpeedSpeed
+TimeTime of 2 2 Time
+TimeTolerance enum at at_or_after at_or_before
+Timehours int 0 23
+Timeminutes int 0 59
+Timestamp seq hours:Timehours minutes:Timeminutes seconds:TimeSeconds
+ToFrom enum to from
+ToFromPosition seq to_from:ToFrom position:Position
+Tp4table enum label_a label_b
+TrackAngle is Degrees
+TrackDetail seq track_name:TrackName latitude_longitude:LatitudeLongitudeSequence
+TrackName ia5 3 6
+Trueheading is Degrees
+Turbulence enum light moderate severe
+VersionNumber int 0 15
+VerticalChange seq vertical_direction:VerticalDirection vertical_rate:VerticalRate
+VerticalDirection enum up down
+VerticalRate choice vertical_rate_english:VerticalRateEnglish vertical_rate_metric:VerticalRateMetric
+VerticalRateEnglish int 0 60 100 ft/min
+VerticalRateMetric int 0 200 10 m/min
+WaypointSpeedAltitude seq position:Position speed?:Speed atw_altitude_sequence?:ATWAltitudeSequence
+WaypointSpeedAltitudesequence of 1 32 WaypointSpeedAltitude
+WindDirection int 1 360 1 deg
+WindSpeed choice wind_speed_english:WindSpeedEnglish wind_speed_metric:WindSpeedMetric
+WindSpeedEnglish int 0 255 1 kts
+WindSpeedMetric int 0 511 1 km/h
+Winds seq wind_direction:WindDirection wind_speed:WindSpeed
+= uM0 UNABLE
+= uM1 STANDBY
+= uM2 REQUEST DEFERRED
+= uM3 ROGER
+= uM4 AFFIRM
+= uM5 NEGATIVE
+= uM6 EXPECT [altitude]
+= uM7 EXPECT CLIMB AT [time]
+= uM8 EXPECT CLIMB AT [position]
+= uM9 EXPECT DESCENT AT [time]
+= uM10 EXPECT DESCENT AT [position]
+= uM11 EXPECT CRUISE CLIMB AT [time]
+= uM12 EXPECT CRUISE CLIMB AT [position]
+= uM13 AT [time] EXPECT CLIMB TO [altitude]
+= uM14 AT [position] EXPECT CLIMB TO [altitude]
+= uM15 AT [time] EXPECT DESCENT TO [altitude]
+= uM16 AT [position] EXPECT DESCENT TO [altitude]
+= uM17 AT [time] EXPECT CRUISE CLIMB TO [altitude]
+= uM18 AT [position] EXPECT CRUISE CLIMB TO [altitude]
+= uM19 MAINTAIN [altitude]
+= uM20 CLIMB TO AND MAINTAIN [altitude]
+= uM21 AT [time] CLIMB TO AND MAINTAIN [altitude]
+= uM22 AT [position] CLIMB TO AND MAINTAIN [altitude]
+= uM23 DESCEND TO AND MAINTAIN [altitude]
+= uM24 AT [time] DESCEND TO AND MAINTAIN [altitude]
+= uM25 AT [position] DESCEND TO AND MAINTAIN [altitude]
+= uM26 CLIMB TO REACH [altitude] BY [time]
+= uM27 CLIMB TO REACH [altitude] BY [position]
+= uM28 DESCEND TO REACH [altitude] BY [time]
+= uM29 DESCEND TO REACH [altitude] BY [position]
+= uM30 MAINTAIN BLOCK [altitude] TO [altitude]
+= uM31 CLIMB TO AND MAINTAIN BLOCK [altitude] TO [altitude]
+= uM32 DESCEND TO AND MAINTAIN BLOCK [altitude] TO [altitude]
+= uM33 CRUISE [altitude]
+= uM34 CRUISE CLIMB TO [altitude]
+= uM35 CRUISE CLIMB ABOVE [altitude]
+= uM36 EXPEDITE CLIMB TO [altitude]
+= uM37 EXPEDITE DESCENT TO [altitude]
+= uM38 IMMEDIATELY CLIMB TO [altitude]
+= uM39 IMMEDIATELY DESCEND TO [altitude]
+= uM40 IMMEDIATELY STOP CLIMB AT [altitude]
+= uM41 IMMEDIATELY STOP DESCENT AT [altitude]
+= uM42 EXPECT TO CROSS [position] AT [altitude]
+= uM43 EXPECT TO CROSS [position] AT OR ABOVE [altitude]
+= uM44 EXPECT TO CROSS [position] AT OR BELOW [altitude]
+= uM45 EXPECT TO CROSS [position] AT AND MAINTAIN [altitude]
+= uM46 CROSS [position] AT [altitude]
+= uM47 CROSS [position] AT OR ABOVE [altitude]
+= uM48 CROSS [position] AT OR BELOW [altitude]
+= uM49 CROSS [position] AT AND MAINTAIN [altitude]
+= uM50 CROSS [position] BETWEEN [altitude] AND [altitude]
+= uM51 CROSS [position] AT [time]
+= uM52 CROSS [position] AT OR BEFORE [time]
+= uM53 CROSS [position] AT OR AFTER [time]
+= uM54 CROSS [position] BETWEEN [time] AND [time]
+= uM55 CROSS [position] AT [speed]
+= uM56 CROSS [position] AT OR LESS THAN [speed]
+= uM57 CROSS [position] AT OR GREATER THAN [speed]
+= uM58 CROSS [position] AT [time] AT [altitude]
+= uM59 CROSS [position] AT OR BEFORE [time] AT [altitude]
+= uM60 CROSS [position] AT OR AFTER [time] AT [altitude]
+= uM61 CROSS [position] AT AND MAINTAIN [altitude] AT [speed]
+= uM62 AT [time] CROSS [position] AT AND MAINTAIN [altitude]
+= uM63 AT [time] CROSS [position] AT AND MAINTAIN [altitude] AT [speed]
+= uM64 OFFSET [distanceoffset] [direction] OF ROUTE
+= uM65 AT [position] OFFSET [distanceoffset] [direction] OF ROUTE
+= uM66 AT [time] OFFSET [distanceoffset] [direction] OF ROUTE
+= uM67 PROCEED BACK ON ROUTE
+= uM68 REJOIN ROUTE BY [position]
+= uM69 REJOIN ROUTE BY [time]
+= uM70 EXPECT BACK ON ROUTE BY [position]
+= uM71 EXPECT BACK ON ROUTE BY [time]
+= uM72 RESUME OWN NAVIGATION
+= uM73 [predepartureclearance]
+= uM74 PROCEED DIRECT TO [position]
+= uM75 WHEN ABLE PROCEED DIRECT TO [position]
+= uM76 AT [time] PROCEED DIRECT TO [position]
+= uM77 AT [position] PROCEED DIRECT TO [position]
+= uM78 AT [altitude] PROCEED DIRECT TO [position]
+= uM79 CLEARED TO [position] VIA [routeclearance]
+= uM80 CLEARED [routeclearance]
+= uM81 CLEARED [procedurename]
+= uM82 CLEARED TO DEVIATE UP TO [distanceoffset] [direction] OF ROUTE
+= uM83 AT [position] CLEARED [routeclearance]
+= uM84 AT [position] CLEARED [procedurename]
+= uM85 EXPECT [routeclearance]
+= uM86 AT [position] EXPECT [routeclearance]
+= uM87 EXPECT DIRECT TO [position]
+= uM88 AT [position] EXPECT DIRECT TO [position]
+= uM89 AT [time] EXPECT DIRECT TO [position]
+= uM90 AT [altitude] EXPECT DIRECT TO [position]
+= uM91 HOLD AT [position] MAINTAIN [altitude] INBOUND TRACK [degrees] [direction] TURNS [legtype]
+= uM92 HOLD AT [position] AS PUBLISHED MAINTAIN [altitude]
+= uM93 EXPECT FURTHER CLEARANCE AT [time]
+= uM94 TURN [direction] HEADING [degrees]
+= uM95 TURN [direction] GROUND TRACK [degrees]
+= uM96 FLY PRESENT HEADING
+= uM97 AT [position] FLY HEADING [degrees]
+= uM98 IMMEDIATELY TURN [direction] HEADING [degrees]
+= uM99 EXPECT [procedurename]
+= uM100 AT [time] EXPECT [speed]
+= uM101 AT [position] EXPECT [speed]
+= uM102 AT [altitude] EXPECT [speed]
+= uM103 AT [time] EXPECT [speed] TO [speed]
+= uM104 AT [position] EXPECT [speed] TO [speed]
+= uM105 AT [altitude] EXPECT [speed] TO [speed]
+= uM106 MAINTAIN [speed]
+= uM107 MAINTAIN PRESENT SPEED
+= uM108 MAINTAIN [speed] OR GREATER
+= uM109 MAINTAIN [speed] OR LESS
+= uM110 MAINTAIN [speed] TO [speed]
+= uM111 INCREASE SPEED TO [speed]
+= uM112 INCREASE SPEED TO [speed] OR GREATER
+= uM113 REDUCE SPEED TO [speed]
+= uM114 REDUCE SPEED TO [speed] OR LESS
+= uM115 DO NOT EXCEED [speed]
+= uM116 RESUME NORMAL SPEED
+= uM117 CONTACT [icaounitname] [frequency]
+= uM118 AT [position] CONTACT [icaounitname] [frequency]
+= uM119 AT [time] CONTACT [icaounitname] [frequency]
+= uM120 MONITOR [icaounitname] [frequency]
+= uM121 AT [position] MONITOR [icaounitname] [frequency]
+= uM122 AT [time] MONITOR [icaounitname] [frequency]
+= uM123 SQUAWK [beaconcode]
+= uM124 STOP SQUAWK
+= uM125 SQUAWK ALTITUDE
+= uM126 STOP ALTITUDE SQUAWK
+= uM127 REPORT BACK ON ROUTE
+= uM128 REPORT LEAVING [altitude]
+= uM129 REPORT LEVEL [altitude]
+= uM130 REPORT PASSING [position]
+= uM131 REPORT REMAINING FUEL AND SOULS ON BOARD
+= uM132 CONFIRM POSITION
+= uM133 CONFIRM ALTITUDE
+= uM134 CONFIRM SPEED
+= uM135 CONFIRM ASSIGNED ALTITUDE
+= uM136 CONFIRM ASSIGNED SPEED
+= uM137 CONFIRM ASSIGNED ROUTE
+= uM138 CONFIRM TIME OVER REPORTED WAYPOINT
+= uM139 CONFIRM REPORTED WAYPOINT
+= uM140 CONFIRM NEXT WAYPOINT
+= uM141 CONFIRM NEXT WAYPOINT ETA
+= uM142 CONFIRM ENSUING WAYPOINT
+= uM143 CONFIRM REQUEST
+= uM144 CONFIRM SQUAWK
+= uM145 CONFIRM HEADING
+= uM146 CONFIRM GROUND TRACK
+= uM147 REQUEST POSITION REPORT
+= uM148 WHEN CAN YOU ACCEPT [altitude]
+= uM149 CAN YOU ACCEPT [altitude] AT [position]
+= uM150 CAN YOU ACCEPT [altitude] AT [time]
+= uM151 WHEN CAN YOU ACCEPT [speed]
+= uM152 WHEN CAN YOU ACCEPT [distanceoffset] [direction] OFFSET
+= uM153 ALTIMETER [altimeter]
+= uM154 RADAR SERVICES TERMINATED
+= uM155 RADAR CONTACT [position]
+= uM156 RADAR CONTACT LOST
+= uM157 CHECK STUCK MICROPHONE [frequency]
+= uM158 ATIS [atiscode]
+= uM159 ERROR [errorinformation]
+= uM160 NEXT DATA AUTHORITY [icaofacilitydesignation]
+= uM161 END SERVICE
+= uM162 SERVICE UNAVAILABLE
+= uM163 [icaofacilitydesignation] [tp4table]
+= uM164 WHEN READY
+= uM165 THEN
+= uM166 DUE TO TRAFFIC
+= uM167 DUE TO AIRSPACE RESTRICTION
+= uM168 DISREGARD
+= uM169 [freetext]
+= uM170 [freetext]
+= uM171 CLIMB AT [verticalrate] MINIMUM
+= uM172 CLIMB AT [verticalrate] MAXIMUM
+= uM173 DESCEND AT [verticalrate] MINIMUM
+= uM174 DESCEND AT [verticalrate] MAXIMUM
+= uM175 REPORT REACHING [altitude]
+= uM176 MAINTAIN OWN SEPARATION AND VMC
+= uM177 AT PILOTS DISCRETION
+= uM178 (deleted: trackdetail)
+= uM179 SQUAWK IDENT
+= uM180 REPORT REACHING BLOCK [altitude] TO [altitude]
+= uM181 REPORT DISTANCE [tofrom] [position]
+= uM182 CONFIRM ATIS CODE
+= dM0 WILCO
+= dM1 UNABLE
+= dM2 STANDBY
+= dM3 ROGER
+= dM4 AFFIRM
+= dM5 NEGATIVE
+= dM6 REQUEST [altitude]
+= dM7 REQUEST BLOCK [altitude] TO [altitude]
+= dM8 REQUEST CRUISE CLIMB TO [altitude]
+= dM9 REQUEST CLIMB TO [altitude]
+= dM10 REQUEST DESCENT TO [altitude]
+= dM11 AT [position] REQUEST CLIMB TO [altitude]
+= dM12 AT [position] REQUEST DESCENT TO [altitude]
+= dM13 AT [time] REQUEST CLIMB TO [altitude]
+= dM14 AT [time] REQUEST DESCENT TO [altitude]
+= dM15 REQUEST OFFSET [distanceoffset] [direction] OF ROUTE
+= dM16 AT [position] REQUEST OFFSET [distanceoffset] [direction] OF ROUTE
+= dM17 AT [time] REQUEST OFFSET [distanceoffset] [direction] OF ROUTE
+= dM18 REQUEST [speed]
+= dM19 REQUEST [speed] TO [speed]
+= dM20 REQUEST VOICE CONTACT
+= dM21 REQUEST VOICE CONTACT [frequency]
+= dM22 REQUEST DIRECT TO [position]
+= dM23 REQUEST [procedurename]
+= dM24 REQUEST [routeclearance]
+= dM25 REQUEST CLEARANCE
+= dM26 REQUEST WEATHER DEVIATION TO [position] VIA [routeclearance]
+= dM27 REQUEST WEATHER DEVIATION UP TO [distanceoffset] [direction] OF ROUTE
+= dM28 LEAVING [altitude]
+= dM29 CLIMBING TO [altitude]
+= dM30 DESCENDING TO [altitude]
+= dM31 PASSING [position]
+= dM32 PRESENT ALTITUDE [altitude]
+= dM33 PRESENT POSITION [position]
+= dM34 PRESENT SPEED [speed]
+= dM35 PRESENT HEADING [degrees]
+= dM36 PRESENT GROUND TRACK [degrees]
+= dM37 LEVEL [altitude]
+= dM38 ASSIGNED ALTITUDE [altitude]
+= dM39 ASSIGNED SPEED [speed]
+= dM40 ASSIGNED ROUTE [routeclearance]
+= dM41 BACK ON ROUTE
+= dM42 NEXT WAYPOINT [position]
+= dM43 NEXT WAYPOINT ETA [time]
+= dM44 ENSUING WAYPOINT [position]
+= dM45 REPORTED WAYPOINT [position]
+= dM46 REPORTED WAYPOINT [time]
+= dM47 SQUAWKING [beaconcode]
+= dM48 POSITION REPORT [positionreport]
+= dM49 WHEN CAN WE EXPECT [speed]
+= dM50 WHEN CAN WE EXPECT [speed] TO [speed]
+= dM51 WHEN CAN WE EXPECT BACK ON ROUTE
+= dM52 WHEN CAN WE EXPECT LOWER ALTITUDE
+= dM53 WHEN CAN WE EXPECT HIGHER ALTITUDE
+= dM54 WHEN CAN WE EXPECT CRUISE CLIMB TO [altitude]
+= dM55 PAN PAN PAN
+= dM56 MAYDAY MAYDAY MAYDAY
+= dM57 [remainingfuel] OF FUEL REMAINING AND [remainingsouls] SOULS ON BOARD
+= dM58 CANCEL EMERGENCY
+= dM59 DIVERTING TO [position] VIA [routeclearance]
+= dM60 OFFSETTING [distanceoffset] [direction] OF ROUTE
+= dM61 DESCENDING TO [altitude]
+= dM62 ERROR [errorinformation]
+= dM63 NOT CURRENT DATA AUTHORITY
+= dM64 [icaofacilitydesignation]
+= dM65 DUE TO WEATHER
+= dM66 DUE TO AIRCRAFT PERFORMANCE
+= dM67 [freetext]
+= dM68 [freetext]
+= dM69 REQUEST VMC DESCENT
+= dM70 REQUEST HEADING [degrees]
+= dM71 REQUEST GROUND TRACK [degrees]
+= dM72 REACHING [altitude]
+= dM73 [versionnumber]
+= dM74 MAINTAIN OWN SEPARATION AND VMC
+= dM75 AT PILOTS DISCRETION
+= dM76 REACHING BLOCK [altitude] TO [altitude]
+= dM77 ASSIGNED BLOCK [altitude] TO [altitude]
+= dM78 AT [time] [distance] [tofrom] [position]
+= dM79 ATIS [atiscode]
+= dM80 DEVIATING [distanceoffset] [direction] OF ROUTE
+= dM81 (reserved: dM81NULL)
+= dM82 (reserved: dM82NULL)
+= dM83 (reserved: dM83NULL)
+= dM84 (reserved: dM84NULL)
+= dM85 (reserved: dM85NULL)
+= dM86 (reserved: dM86NULL)
+= dM87 (reserved: dM87NULL)
+= dM88 (reserved: dM88NULL)
+= dM89 (reserved: dM89NULL)
+= dM90 (reserved: dM90NULL)
+= dM91 (reserved: dM91NULL)
+= dM92 (reserved: dM92NULL)
+= dM93 (reserved: dM93NULL)
+= dM94 (reserved: dM94NULL)
+= dM95 (reserved: dM95NULL)
+= dM96 (reserved: dM96NULL)
+= dM97 (reserved: dM97NULL)
+= dM98 (reserved: dM98NULL)
+= dM99 (reserved: dM99NULL)
+= dM100 (reserved: dM100NULL)
+= dM101 (reserved: dM101NULL)
+= dM102 (reserved: dM102NULL)
+= dM103 (reserved: dM103NULL)
+= dM104 (reserved: dM104NULL)
+= dM105 (reserved: dM105NULL)
+= dM106 (reserved: dM106NULL)
+= dM107 (reserved: dM107NULL)
+= dM108 (reserved: dM108NULL)
+= dM109 (reserved: dM109NULL)
+= dM110 (reserved: dM110NULL)
+= dM111 (reserved: dM111NULL)
+= dM112 (reserved: dM112NULL)
+= dM113 (reserved: dM113NULL)
+= dM114 (reserved: dM114NULL)
+= dM115 (reserved: dM115NULL)
+= dM116 (reserved: dM116NULL)
+= dM117 (reserved: dM117NULL)
+= dM118 (reserved: dM118NULL)
+= dM119 (reserved: dM119NULL)
+= dM120 (reserved: dM120NULL)
+= dM121 (reserved: dM121NULL)
+= dM122 (reserved: dM122NULL)
+= dM123 (reserved: dM123NULL)
+= dM124 (reserved: dM124NULL)
+= dM125 (reserved: dM125NULL)
+= dM126 (reserved: dM126NULL)
+= dM127 (reserved: dM127NULL)
+= dM128 (reserved: dM128NULL)

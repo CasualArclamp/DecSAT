@@ -25,6 +25,7 @@ use decsat_audio::player::{AudioPlayer, OutputKind};
 use decsat_core::Iq;
 
 use crate::aero_record::{Source, event_record};
+use crate::ats::{self, Ats, Block, Blocks};
 
 /// Log lines kept for the card.
 const LINES: usize = 300;
@@ -306,6 +307,8 @@ pub struct AeroSession {
     last: ChannelStatus,
     /// The kind of channel the last signal unit or burst came on.
     heard: Option<Kind>,
+    /// Air traffic messages of several ACARS blocks, being put together.
+    blocks: Blocks,
     lines: VecDeque<AeroLine>,
     line_count: u64,
     messages: u64,
@@ -351,6 +354,7 @@ impl AeroSession {
             restart_at: None,
             last: ChannelStatus::new(1, 0.0, 0.0),
             heard: None,
+            blocks: Blocks::default(),
             lines: VecDeque::new(),
             line_count: 0,
             messages: 0,
@@ -445,15 +449,43 @@ impl AeroSession {
             if let Event::Voice { pcm, .. } = &ev {
                 self.play(pcm);
             }
-            if let Some(line) = line_of(&ev) {
-                self.record(&ev, &line);
+            let ats = self.air_traffic(&ev);
+            if let Some(mut line) = line_of(&ev) {
+                if let Some((a, _)) = &ats {
+                    line.text = format!("{}\n{}", line.text.trim_end(), a.words);
+                }
+                self.record(&ev, &line, ats.as_ref());
                 self.keep(line);
             }
         }
     }
 
+    /// The CPDLC message or ADS-C request an ACARS message holds, or is the
+    /// last block of, and its blocks.
+    fn air_traffic(&mut self, ev: &Event) -> Option<(Ats, u32)> {
+        let Event::Acars {
+            seconds,
+            link,
+            acars,
+            ..
+        } = ev
+        else {
+            return None;
+        };
+        let (text, blocks) = self.blocks.push(&Block {
+            aes: link.aes,
+            from_aircraft: link.from_aircraft,
+            label: &acars.label,
+            id: acars.block_id,
+            more: acars.more,
+            text: &acars.text,
+            seconds: *seconds,
+        })?;
+        Some((ats::read(&text, link.from_aircraft)?, blocks))
+    }
+
     /// While recording: the event as a JSON record on a line of its own.
-    fn record(&mut self, ev: &Event, line: &AeroLine) {
+    fn record(&mut self, ev: &Event, line: &AeroLine, ats: Option<&(Ats, u32)>) {
         let last = &self.last;
         let named =
             (!matches!(last.kind, Kind::Searching) && !last.kind.stopped()).then_some(last.kind);
@@ -466,7 +498,7 @@ impl AeroSession {
             return;
         };
         let words = in_a_line(line);
-        if let Some(v) = event_record(ev, from, line.aes, line.ges, &words) {
+        if let Some(v) = event_record(ev, from, line.aes, line.ges, &words, ats) {
             let text = format!("{v}\n");
             if file.write_all(text.as_bytes()).is_ok() {
                 *bytes += text.len() as u64;

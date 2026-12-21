@@ -7,10 +7,12 @@
 
 pub mod aero;
 mod aero_record;
+mod ats;
 pub mod beacon;
 pub mod bursty;
 pub mod carriers;
 pub mod cid;
+mod cpdlc;
 pub mod demod;
 pub mod estimate;
 pub mod fec;

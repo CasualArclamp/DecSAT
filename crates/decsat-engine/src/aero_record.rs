@@ -14,6 +14,8 @@ use decaero_engine::channel::{Event, Kind};
 use decsat_stdc::packet::hex;
 use serde_json::{Map, Value, json};
 
+use crate::ats::Ats;
+
 /// The octets of a signal unit before its checksum.
 const UNIT_OCTETS: usize = SU_BYTES - 2;
 
@@ -57,13 +59,16 @@ impl Source {
 
 /// An event as a JSON record; `None` for one that has none: voice, and a
 /// voice channel's assignment, whose signal unit is a record already.
-/// `aes`, `ges` and `line` (the event in words) are the log line's.
+/// `aes`, `ges` and `line` (the event in words) are the log line's; `ats`
+/// is the air traffic message an ACARS message holds or completes, and the
+/// ACARS blocks it took.
 pub fn event_record(
     ev: &Event,
     from: Source,
     aes: Option<u32>,
     ges: Option<u8>,
     line: &str,
+    ats: Option<&(Ats, u32)>,
 ) -> Option<Value> {
     let (record, seconds, body) = match ev {
         Event::Unit {
@@ -91,6 +96,12 @@ pub fn event_record(
             let mut body = acars_fields(acars, link.from_aircraft);
             body.insert("q_no".into(), link.q_no.into());
             body.insert("ref_no".into(), link.ref_no.into());
+            body.insert("cpdlc".into(), Value::Null);
+            if let Some((ats, blocks)) = ats {
+                let mut v = ats.json.clone();
+                v["acars_blocks"] = (*blocks).into();
+                body.insert(ats.field.into(), v);
+            }
             ("acars", *seconds, Value::Object(body))
         }
         Event::Data { seconds, bytes, .. } => (
@@ -469,7 +480,7 @@ mod tests {
             kind: Some(kind),
             c_bit_rate: None,
         };
-        event_record(&ev, from, Some(0x040062), Some(0xD0), "words").unwrap()
+        event_record(&ev, from, Some(0x040062), Some(0xD0), "words", None).unwrap()
     }
 
     fn acars(text: &str, label: &str, from_aircraft: bool) -> Event {
@@ -551,7 +562,7 @@ mod tests {
             bytes,
             name: "P/R channel control",
         };
-        let v = event_record(&ev, P600, None, None, "").unwrap();
+        let v = event_record(&ev, P600, None, None, "", None).unwrap();
         assert_eq!(v["ges"], "43");
         assert_eq!(v["fields"]["frequency_mhz"], 1545.03);
     }
@@ -572,7 +583,15 @@ mod tests {
 
     #[test]
     fn an_acars_message() {
-        let v = event_record(&acars("LINE 1\r\n", "_d", false), P600, None, None, "").unwrap();
+        let v = event_record(
+            &acars("LINE 1\r\n", "_d", false),
+            P600,
+            None,
+            None,
+            "",
+            None,
+        )
+        .unwrap();
         assert_eq!(v["record"], "acars");
         assert_eq!(v["registration"], "N705DN");
         assert_eq!(v["label_name"], "no information (acknowledgement or poll)");
@@ -587,7 +606,7 @@ mod tests {
     #[test]
     fn an_ads_c_report() {
         let text = "F58ANZ0124/AKLCDYA.ADS.N705DN07EEE19454DAC7D010D21D0DEEEC44556208024029F0588C71D7884D000E13B90F00000F12C1A280001029305F1019F4";
-        let v = event_record(&acars(text, "B6", true), RT, None, None, "").unwrap();
+        let v = event_record(&acars(text, "B6", true), RT, None, None, "", None).unwrap();
         assert_eq!(v["direction"], "from_aircraft");
         assert_eq!(v["flight"], "NZ124");
         let groups = v["ads_c"]["groups"].as_array().unwrap();
@@ -617,7 +636,7 @@ mod tests {
                 title: title.into(),
                 text: text.into(),
             };
-            event_record(&ev, RT, None, None, "").unwrap()
+            event_record(&ev, RT, None, None, "", None).unwrap()
         };
         let q = "Es/N0 9.3 dB, pre-FEC BER 1.2e-3";
         let v = log(
@@ -663,6 +682,6 @@ mod tests {
             seconds: 0.0,
             assignment,
         };
-        assert!(event_record(&ev, P600, None, None, "").is_none());
+        assert!(event_record(&ev, P600, None, None, "", None).is_none());
     }
 }

@@ -151,6 +151,8 @@ projects and gives them the credit:
   frame sync, LDPC/BCH
 - [leansdr / leandvb](https://github.com/pabr/leansdr) (GPL-3) — constellations
 - [gr-dtv](https://github.com/gnuradio/gnuradio) (GPL-3) — modulator reference
+- [libacars](https://github.com/szpajder/libacars) (MIT) — the FANS-1/A
+  CPDLC grammar and the ADS-C request layouts
 - [dontlookup](https://github.com/ucsdsysnet/dontlookup) (MIT) — GSE/IP
   de-encapsulation, with the proprietary header-length and split
   fragment-ID variants that real carriers use
