@@ -6713,3 +6713,11 @@ card show them in words. Before, both were hex in the text.
 - **Measured** with `scan --decode --only aero` on two 60 s recordings: 6
   channels decoded before and 17 to 20 after, and 11 before and 17 after.
 - **Not tested:** the survey in the GUI window.
+
+## Aero calls obey `voice_auto` (2026-12-25)
+
+- **The survey and `scan --decode`** no longer play an Aero call aloud. They
+  set `voice_auto` to false, and the Aero decoder did not read it before.
+- **The VFO settings** have a **play calls** box for the Aero decoder. It is
+  on by default. When it is cleared, a call that plays stops at once.
+- **`decode --decoder aero`** plays the call as before, but not with `--fast`.

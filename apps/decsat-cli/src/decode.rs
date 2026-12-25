@@ -455,8 +455,9 @@ pub fn decode(a: DecodeArgs) -> Result<()> {
     }
     s.e1_record = a.e1_record;
     // Offline the voice is recorded (--e1-record), not played: the file
-    // may run faster than real time.
-    s.voice_auto = false;
+    // may run faster than real time. An Aero call has no recording: it is
+    // played, unless the file runs fast.
+    s.voice_auto = kind == DecoderKind::Aero && (!a.fast || live);
     if a.tdm_record && a.out.is_none() {
         bail!("--tdm-record needs --out");
     }

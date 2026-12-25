@@ -60,6 +60,8 @@ The decoder reads these channels:
   application. The 21000 bit/s speech uses the 9.6 kbit/s multipulse codec
   of ICAO Annex 10. The decoder shows the progress of the call in words.
   It names a 21000 bit/s fax or data call, but it does not decode it.
+  To decode in silence, clear **play calls** in the settings of the VFO.
+  The survey, `scan --decode` and `decode --fast` do not play calls.
 
 The card is the same as the DVB card. It shows:
 

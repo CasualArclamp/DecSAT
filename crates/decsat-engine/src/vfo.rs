@@ -649,7 +649,8 @@ pub struct VfoSettings {
     pub programme_play: bool,
     pub programme_record: bool,
     /// The CDM-600 voice preset: play the G.728 voice as soon as it is
-    /// found, without ▶ (so several carriers can be heard at once).
+    /// found, without ▶ (so several carriers can be heard at once). The
+    /// Aero decoder: play the calls.
     pub voice_auto: bool,
     /// The beacon decoder: sound a tone whose pitch follows the carrier's
     /// C/N0 (the GUI plays it; the engine ignores it).
@@ -2572,6 +2573,7 @@ impl Worker {
                     crate::rf::freq_tag(self.settings.offset_hz)
                 );
                 a.set_recording(self.settings.record, &self.settings.record_dir, &tag);
+                a.set_voice(self.settings.voice_auto);
                 a.push(&self.bb, self.lossless);
             }
             Decoder::Beacon { rx, files } => {
