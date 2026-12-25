@@ -312,6 +312,8 @@ pub struct AeroSession {
     lines: VecDeque<AeroLine>,
     line_count: u64,
     messages: u64,
+    /// Play calls aloud (the VFO's `voice_auto`).
+    voice_on: bool,
     player: Option<AudioPlayer>,
     audio_error: Option<String>,
     log: Option<(std::fs::File, PathBuf, u64)>,
@@ -358,6 +360,7 @@ impl AeroSession {
             lines: VecDeque::new(),
             line_count: 0,
             messages: 0,
+            voice_on: true,
             player: None,
             audio_error: None,
             log: None,
@@ -515,8 +518,21 @@ impl AeroSession {
         }
     }
 
+    /// Play the calls, or decode them in silence. Turned off, a call that
+    /// is playing stops at once.
+    pub fn set_voice(&mut self, on: bool) {
+        self.voice_on = on;
+        if !on {
+            self.player = None;
+            self.audio_error = None;
+        }
+    }
+
     /// Decoded speech, 8 kHz mono, to the app's player.
     fn play(&mut self, pcm: &[i16]) {
+        if !self.voice_on {
+            return;
+        }
         if self.player.is_none() && self.audio_error.is_none() {
             // A missing audio device is not fatal: the error is shown and
             // decoding carries on without sound.
@@ -1015,5 +1031,27 @@ pub(crate) mod tests {
         assert_eq!(recs[0]["bit_rate"], 1200);
         assert_eq!(recs[0]["direction"], "to_aircraft");
         assert_eq!(recs[1]["seconds"], 2.0);
+    }
+
+    /// With the voice off a call opens no sound device; turned off while
+    /// one plays, the player goes. (The speech here is silence.)
+    #[test]
+    fn calls_obey_the_voice_setting() {
+        let mut s = AeroSession::new(48_000.0, 10_000.0);
+        let call = |s: &mut AeroSession, on| {
+            s.set_voice(on);
+            s.events_tx
+                .send(Event::Voice {
+                    channel: 1,
+                    pcm: vec![0; 160],
+                })
+                .unwrap();
+            s.push(&[], true);
+            // A machine with no sound device has the error in its place.
+            s.player.is_some() || s.audio_error.is_some()
+        };
+        assert!(!call(&mut s, false));
+        assert!(call(&mut s, true));
+        assert!(!call(&mut s, false));
     }
 }

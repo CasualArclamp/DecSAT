@@ -606,6 +606,15 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
                 ui.end_row();
             }
 
+            if s.decoder == DecoderKind::Aero {
+                ui.label("Voice");
+                ui.checkbox(&mut s.voice_auto, "play calls").on_hover_text(
+                    "Play the speech of a C channel (a telephone call). Off, the call is \
+                     decoded in silence.",
+                );
+                ui.end_row();
+            }
+
             if s.decoder == DecoderKind::Beacon {
                 // Where the telemetry is looked for: blind, or set by hand
                 // (offset from the carrier; also dragged on the waterfall).
