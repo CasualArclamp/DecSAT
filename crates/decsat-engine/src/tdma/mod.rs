@@ -879,7 +879,7 @@ impl Channel {
             // the hub): demodulate from there, without each burst's own
             // frequency search — well inside the block phases' reach.
             self.freq_prior =
-                (3.0 * sigma / self.rs < 0.0008).then(|| (med - self.center_hz) / self.rs);
+                (3.0 * sigma / self.rs < 0.0008).then_some((med - self.center_hz) / self.rs);
             if g.is_some_and(|g| {
                 self.grid
                     .is_none_or(|old| (old.period - g.period).abs() > 0.5)
@@ -1766,7 +1766,7 @@ fn best_rate(
             coherence.push(demod::power_line(half, m).1);
             read += 1;
         }
-        (read > 0).then(|| (clock / read as f64, coherence))
+        (read > 0).then_some((clock / read as f64, coherence))
     };
     let mean = |c: &[f32]| c.iter().sum::<f32>() / c.len().max(1) as f32;
     let tried: Vec<(f64, Vec<f32>)> = rates

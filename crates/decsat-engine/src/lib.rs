@@ -6,10 +6,13 @@
 //! in here from M1 onward — see `docs/DESIGN.md`.
 
 pub mod aero;
+mod aero_record;
+mod ats;
 pub mod beacon;
 pub mod bursty;
 pub mod carriers;
 pub mod cid;
+mod cpdlc;
 pub mod demod;
 pub mod estimate;
 pub mod fec;
@@ -60,8 +63,8 @@ pub use fec::{
 };
 pub use frontend::{Engine, EngineOptions, FrontStatus, STRONG_INPUT_DBFS, SourceState};
 pub use identify::{
-    ConstellationGuess, Identification, RateSource, Verdict, identify, identify_in, names_beacon,
-    names_bgan, names_is19, names_is19_call, names_stdc, names_tpc,
+    ConstellationGuess, Identification, RateSource, Verdict, identify, identify_in, names_aero,
+    names_beacon, names_bgan, names_is19, names_is19_call, names_stdc, names_tpc,
 };
 pub use programme::ProgrammeView;
 pub use psk::PskDemod;

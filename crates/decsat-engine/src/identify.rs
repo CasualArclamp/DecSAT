@@ -290,6 +290,54 @@ pub fn names_stdc(hint: &str) -> bool {
     hint.contains("Inmarsat-C (STD-C)")
 }
 
+/// A [`Verdict::NotDvbS2`] hint names an Inmarsat Classic Aero channel (its
+/// signal units' checksums good: the Aero decoder reads it).
+pub fn names_aero(hint: &str) -> bool {
+    hint.contains("Inmarsat Classic Aero")
+}
+
+/// Whether an Identify VFO's result is worth a look as long as the Aero
+/// test needs ([`STDC_LISTEN_S`], the same second look): a carrier slow
+/// enough, in a VFO narrow enough.
+pub fn aero_candidate(rs: Option<f64>, vfo_bandwidth_hz: f64) -> bool {
+    vfo_bandwidth_hz <= crate::aero::LOOK_MAX_HZ && rs.is_some_and(|rs| rs <= AERO_MAX_RS)
+}
+
+/// The fastest symbol rate Identify may measure on an Aero channel, Bd: the
+/// 21000 bit/s one's 10.5 kBd, with room for a poor estimate (a 600 bit/s
+/// channel in a 20 kHz VFO measured up to 20 kBd).
+const AERO_MAX_RS: f64 = 25_000.0;
+
+/// What Identify says of an Aero channel, from what the receiver read.
+fn aero_identification(a: crate::aero::Found, band: &crate::BandEstimate) -> Identification {
+    let (name, cst) = if crate::aero::is_a_bpsk(a.bit_rate) {
+        ("A-BPSK", ConstellationGuess::Bpsk)
+    } else {
+        ("A-QPSK", ConstellationGuess::Qpsk)
+    };
+    let mut id = Identification::bare(
+        Verdict::NotDvbS2 {
+            hint: format!(
+                "{name}, Inmarsat Classic Aero {} bit/s channel, the Aero decoder reads it \
+                 (its signal units' checksums are good)",
+                a.channel
+            ),
+        },
+        a.carrier_hz,
+        band.snr_db,
+        band.bandwidth_hz,
+    );
+    id.symbol_rate = Some(a.symbol_rate());
+    id.symbol_rate_source = Some(RateSource::Timing);
+    id.constellation = Some(cst);
+    id.carrier_offset_hz = Some(0.0);
+    id.mer_db = Some(a.es_n0_db);
+    id.coherence = Some(a.coherence);
+    id.carrier_locked = true;
+    id.symbols = a.scatter;
+    id
+}
+
 /// A [`Verdict::NotDvbS2`] hint names an Inmarsat BGAN forward carrier (its
 /// bearer's unique word found: the BGAN decoder reads it).
 pub fn names_bgan(hint: &str) -> bool {
@@ -1555,6 +1603,18 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     };
     if band.snr_db < MIN_SNR_DB || band.bandwidth_hz <= 0.0 {
         return Identification::bare(Verdict::NoSignal, 0.0, band.snr_db, 0.0);
+    }
+    // An Inmarsat Classic Aero channel: DecAero's receiver reads it, and its
+    // signal units' checksums pass. First, as it is sure when it says yes
+    // and quick when it says no; the looks below read an Aero channel as
+    // BPSK, DVB-S-like QPSK, a K = 7 code or several carriers. Also when the
+    // band has a gap: a lone slow channel in `scan`'s 20 kHz VFO reads so.
+    let width = bandwidth.unwrap_or(rate).min(rate);
+    if beacons
+        && band.symbol_rate_hz <= AERO_MAX_RS
+        && let Some(a) = crate::aero::look(x, rate, width, band.center_hz)
+    {
+        return aero_identification(a, &band);
     }
     // A satellite beacon: a residual carrier with telemetry phase-modulated
     // on it (a subcarrier's sidebands either side, or bi-phase data).
@@ -3127,6 +3187,55 @@ mod tests {
         }
         planner.plan_fft_inverse(n).process(&mut x);
         (x, rate)
+    }
+
+    /// Inmarsat Classic Aero's P channels are named by their checksums, not
+    /// as the BPSK or QPSK modem carriers they look like, with the rate and
+    /// centre their decoder's VFO needs.
+    #[test]
+    fn names_an_aero_channel() {
+        for (bit_rate, rs, cst) in [
+            (600, 600.0, ConstellationGuess::Bpsk),
+            (1200, 1200.0, ConstellationGuess::Bpsk),
+            (10_500, 5250.0, ConstellationGuess::Qpsk),
+        ] {
+            let (x, rate) = crate::aero::tests::p_signal(bit_rate, 6.0, true, 150.0, 10.0);
+            let id = identify_in(&x, rate, Some(12_000f64.min(rate)));
+            let Verdict::NotDvbS2 { hint } = &id.verdict else {
+                panic!("{}", id.summary());
+            };
+            assert!(names_aero(hint), "{}", id.summary());
+            assert!(!names_stdc(hint) && !names_tpc(hint) && !names_beacon(hint));
+            assert_eq!(id.symbol_rate, Some(rs));
+            assert_eq!(id.constellation, Some(cst));
+            assert!((id.center_offset_hz - 150.0).abs() < 5.0);
+        }
+    }
+
+    /// The same carriers without Aero's frames, and Inmarsat-C's TDM (whose
+    /// squared lines are 1200 Hz apart too), are not called Aero.
+    #[test]
+    fn aero_modulation_alone_is_not_aero() {
+        let six = |(x, rate): (Vec<Iq>, f64)| (x[..(6.0 * rate) as usize].to_vec(), rate);
+        for (x, rate) in [
+            crate::aero::tests::p_signal(1200, 6.0, false, 0.0, 15.0),
+            crate::aero::tests::p_signal(10_500, 6.0, false, 0.0, 15.0),
+            six(stdc_signal(true, 10.0, 37)),
+        ] {
+            let id = identify_in(&x, rate, Some(12_000f64.min(rate)));
+            if let Verdict::NotDvbS2 { hint } = &id.verdict {
+                assert!(!names_aero(hint), "{hint}");
+            }
+        }
+    }
+
+    #[test]
+    fn aero_candidates() {
+        assert!(aero_candidate(Some(600.0), 4e3));
+        assert!(aero_candidate(Some(10_500.0), 25e3));
+        assert!(!aero_candidate(Some(151_200.0), 25e3));
+        assert!(!aero_candidate(Some(5250.0), 100e3));
+        assert!(!aero_candidate(None, 4e3));
     }
 
     /// An Inmarsat-C TDM is named by its unique word, at 1200 Bd (its

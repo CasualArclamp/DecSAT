@@ -550,7 +550,7 @@ impl HubRx {
             (a.0 + (p.0 - mx).powi(2), a.1 + (p.0 - mx) * (p.1 - my))
         });
         // The delay grows as the hub's clock runs slow against ours.
-        (sxx > 0.0).then(|| -sxy / sxx * 1e6)
+        (sxx > 0.0).then_some(-sxy / sxx * 1e6)
     }
 
     pub fn view(&self) -> HubView {

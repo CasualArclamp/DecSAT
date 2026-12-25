@@ -117,7 +117,7 @@ pub struct RefStats {
 impl RefStats {
     /// Raw bit errors per bit over the copies compared.
     pub fn ber(&self) -> Option<f64> {
-        (self.bits > 0).then(|| self.bit_errors as f64 / self.bits as f64)
+        (self.bits > 0).then_some(self.bit_errors as f64 / self.bits as f64)
     }
 
     pub fn describe(&self) -> String {

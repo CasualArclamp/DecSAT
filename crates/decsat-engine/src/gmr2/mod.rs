@@ -621,7 +621,7 @@ fn m2m4(r: &[f32]) -> Option<f32> {
     // real BPSK: M2 = S + N, M4 = S² + 6SN + 3N²
     let s = ((3.0 * m2 * m2 - m4) / 2.0).max(0.0).sqrt();
     let noise = m2 - s;
-    (noise > 0.0 && s > 0.0).then(|| s / (2.0 * noise))
+    (noise > 0.0 && s > 0.0).then_some(s / (2.0 * noise))
 }
 
 /// The Walsh word grid: chip 0 of every word is the same (the scrambler is

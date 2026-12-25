@@ -6641,3 +6641,75 @@ findings in `docs/DESIGN.md` §3f; user page `docs/manual/inmarsat.md`.
 - **Flaky tests seen, not from this work:** `decsat-bgan` `tests/e2e.rs`
   when its tests run together, and `decsat-engine`
   `tx::tests::a_file_is_written_in_real_time` under load. Both pass alone.
+
+## Inmarsat Classic Aero named by Identify (2026-12-21)
+
+Identify names an Aero channel, and a click on it, the survey and
+`scan --decode` then run the Aero decoder, as for BGAN and Inmarsat-C.
+Before, a 600 or 1200 bit/s channel was "BPSK" and a 10500 bit/s one
+"possibly DVB-S", and both went to the wrong decoder.
+
+- **The test** (`aero::look`): DecAero's own receiver, run over Identify's
+  6 s look, must give at least two signal units with good checksums. Its
+  line-pair test alone is not enough: three 1200 Bd K = 7 modem carriers
+  at 1545.9-1546.0 MHz pass it and never decode.
+- **Each look is read twice.** A 600 bit/s frame lasts 2 s, and with the
+  loops' pull-in about one look in twelve ended before a frame came out.
+- **Measured** on a 60 s capture at 1545.303 MHz, against the Aero decoder
+  run on every carrier: 25 P channels (18 at 600, 1 at 1200, 6 at 10500
+  bit/s) named in 1873 of 1875 looks, and the 15 other narrow carriers in
+  none of 1125.
+- **Not done:** no C channel was in the recordings, so naming a call is
+  untested on air; R and T bursts are not named; assignments are still
+  logged, not followed.
+
+## Inmarsat Classic Aero recorded as JSON (2026-12-21)
+
+Record (`--out`) on an Aero VFO writes `…_aero_{time}.jsonl`, a JSON record
+a line, in place of the text log `….txt`. The records are built from
+DecAero's events (`decsat-engine/src/aero_record.rs`), and each has the line
+in words too.
+
+- **Checked** against the text log on the 60 s capture at 1545.303 MHz (25
+  P channels): 1917 text entries, 1917 records (1662 signal units, 252
+  ACARS, 3 user data).
+- **A voice assignment is one record**, its signal unit; the log shows two
+  lines for it.
+- **Bursts come from DecAero as words**, so their figures are read back
+  from those. Tested on made-up lines and not on air, as are the C channel's
+  records and ADS-C.
+- **Not done:** the fields of acknowledgements, T channel assignments, the
+  log-on units and most system tables (DecAero does not decode them, and
+  their bytes are kept).
+
+## CPDLC and ADS-C requests in the Aero records (2026-12-21)
+
+ACARS records have the controller-pilot messages (FANS-1/A CPDLC) and the
+ground's ADS-C requests decoded, in `cpdlc` and `ads_c`, and the log and the
+card show them in words. Before, both were hex in the text.
+
+- **No C library.** The CPDLC grammar is a table, `cpdlc_schema.txt`, made
+  from libacars' source (MIT) by `scripts/cpdlc_schema.py`; `cpdlc.rs` reads
+  any message by it. `ats.rs` has the wrapper, its checksum, the ADS-C
+  requests, and joins messages of several ACARS blocks.
+- **Checked against libacars 2.2.0**: 6240 random messages, 20 of each of
+  the 312 elements up and down, the same in all 46 260 values; 4000 random
+  ADS-C requests, all the same. (That comparison is not in the tests: it
+  needs libacars.)
+- **On air:** all 11 CPDLC messages and 8 ADS-C requests of the 60 s capture
+  at 1545.303 MHz, all ground to aircraft.
+- **Not tested on air:** aircraft to ground, and messages of several blocks.
+- **Not done:** AFN log-ons (label A0) stay as text.
+
+## Aero corrections before the merge of PR 127 (2026-12-25)
+
+- **`scan --decode` and the survey** give an Aero VFO its channel's own
+  width. Before, the VFO took all the room between its neighbours, and the
+  receiver did not lock when channels were 5 kHz away on both sides.
+- **Identify** looks for Aero also when the band has a gap. Before, it did
+  not name a lone 600 bit/s channel in `scan`'s 20 kHz VFO.
+- **CPDLC and ADS-C requests** are read for registrations of seven
+  characters (`B-18901`), which have no dot before them.
+- **Measured** with `scan --decode --only aero` on two 60 s recordings: 6
+  channels decoded before and 17 to 20 after, and 11 before and 17 after.
+- **Not tested:** the survey in the GUI window.

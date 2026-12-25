@@ -173,8 +173,7 @@ impl App {
     /// more than a second's worth is waiting.
     fn release_points(&mut self, dt: f32) -> Vec<Iq> {
         if let Some(r) = &self.running {
-            self.points
-                .extend(r.shared.lock().unwrap().points.drain(..));
+            self.points.append(&mut r.shared.lock().unwrap().points);
         }
         let rate = 400.0f32.max(self.points.len() as f32);
         self.point_debt += rate * dt.min(0.25);
@@ -222,7 +221,7 @@ impl eframe::App for App {
         // the log are copied only when they have changed.
         if let Some(r) = &self.running {
             let mut s = r.shared.lock().unwrap();
-            self.rows_waiting.extend(s.new_rows.drain(..));
+            self.rows_waiting.append(&mut s.new_rows);
             if self.multimedia {
                 self.page.take_points(s.hs_points.drain(..));
             }

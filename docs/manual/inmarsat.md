@@ -69,7 +69,88 @@ The card is the same as the DVB card. It shows:
 - The demodulator, the frames, Viterbi, and the signal units or the voice.
 - The log, with the newest line first.
 
-**Record** writes the log to a text file.
+**Record** writes one file for each VFO, `…_aero_{time}.jsonl`: one JSON
+record a line. On the command line, `--out DIR` records. These fields are in
+all the records:
+
+| Field | Meaning |
+|---|---|
+| `record` | The kind of record: see the next table |
+| `seconds` | Seconds of signal since the VFO started. The channel does not give the time of day |
+| `channel`, `bit_rate` | `P`, `R/T` or `C`, and its bit/s |
+| `direction` | `to_aircraft` (P), `from_aircraft` (R/T), or null (C) |
+| `aes` | The aircraft: its 24-bit ICAO address in hex |
+| `ges` | The ground station: its number in hex |
+| `line` | The record in words, as in the log |
+
+A field that is not known, or that does not apply, is null.
+
+| `record` | What it is | Its fields |
+|---|---|---|
+| `acars` | An ACARS message, complete | `registration`, `label`, `label_name` (the common labels in words), `text`, `block_id`, `acknowledges_block`, `more_to_come` (the message continues in the next block), `mode`, `parity_ok`, `q_no`, `ref_no`, `cpdlc` and `ads_c` (see below). From an aircraft also `flight` |
+| `signal_unit` | One signal unit with a good checksum | `type` (a number), `name`, `bytes` (hex, without the checksum), `fields` |
+| `user_data` | User data that is not ACARS | `octets`, `bytes` |
+| `burst` | An R or T burst | `burst` (`R` or `T`), `es_n0_db`, `pre_fec_ber`. R: `type`, `name`, `bytes`, `fields`. T: `units_good`, `units` |
+| `note` | A remark of the receiver | `name`, `detail` |
+
+`cpdlc` is a message between a controller and a pilot (FANS-1/A). It has
+the `facility` (the data link address of the control centre), the `type`
+(`AT1` message, `CR1` connect request, `CC1` connect confirm, `DR1`
+disconnect request), `msg_id`, `reply_to_msg_id`, the `timestamp` (UTC) and
+the `elements`. Each element has its number in the standard (`id`), its
+`text` in words, and its `values`:
+
+```json
+"cpdlc": {
+  "facility": "OAKODYA", "type": "AT1", "timestamp": "15:59:08", "msg_id": 9,
+  "elements": [{
+    "id": "uM117",
+    "text": "CONTACT CZVR center 134.600 MHz",
+    "values": {
+      "frequency": { "frequency_vhf_mhz": 134.6 },
+      "icao_unit_name": {
+        "icao_facility_identification": { "icao_facility_designation": "CZVR" },
+        "icao_facility_function": "center"
+      }
+    }
+  }]
+}
+```
+
+`ads_c` is about position reports. To an aircraft, its `groups` are what the
+ground asks for: `report_every_s` (0 is one report, now), the data to
+`include`, and `report_when` (off the route, out of an altitude range, at a
+waypoint). From an aircraft, its `groups` are the report: position, speed,
+weather, waypoints.
+
+DecSAT puts a message of more than one ACARS block together, and gives it in
+the record of the last block (`acars_blocks`). If `checksum_ok` is false, a
+block was lost or damaged, and DecSAT does not decode the message.
+
+The `fields` of a signal unit have units in their names (`frequency_mhz`,
+`longitude_east_deg`, `power_change_db`). DecSAT fills them for voice
+channel assignments, call announcements, call progress, data channel
+frequencies, the satellite's identification, and the first unit of user
+data. For the other types (for example `acknowledge` and `T channel
+assignment`) `fields` is empty, and the `bytes` hold all that the unit says.
+
+For example, to list the ACARS messages that have text:
+
+```bash
+jq -r 'select(.record=="acars" and .text!="") | [.seconds,.registration,.label,.text] | @tsv' dir/*_aero_*.jsonl
+```
+
+To list what controllers and pilots say to each other:
+
+```bash
+jq -r 'select(.cpdlc.elements) | [.cpdlc.timestamp,.registration,.cpdlc.facility,(.cpdlc.elements|map(.text)|join(". "))] | @tsv' dir/*_aero_*.jsonl
+```
+
+To list the aircraft positions (these come from R and T channels):
+
+```bash
+jq -c 'select(.ads_c and .direction=="from_aircraft") | {aes,flight,position:.ads_c.groups[0]}' dir/*_aero_*.jsonl
+```
 
 Make the VFO sufficiently wide:
 
@@ -84,6 +165,28 @@ for the call.
 ```
 decsat decode aero_625000Sps.wav --decoder aero --offset -75600 --bandwidth 4000 --fast
 ```
+
+### To find Aero channels
+
+Identify names an Aero channel by itself. A click on its bracket, the
+survey, or `scan --decode` runs the decoder on it. This command finds and
+decodes all the Aero channels in a capture at the same time:
+
+```
+decsat scan capture.wav --decode --only aero --out dir
+```
+
+```
+  #10  A-BPSK, Inmarsat Classic Aero P 1200 bit/s channel, the Aero decoder reads it (its signal units' checksums are good), 1.2 kS/s
+```
+
+The line pair that DecAero uses to find a carrier is not sufficient here:
+other modem carriers near the Aero channels also have it. Thus Identify
+gives the name only when the checksums of the signal units are good.
+
+Identify does not name the R and T channels, because their bursts are
+rare. For these, select the decoder by hand. DecSAT does not follow calls:
+it names a C channel only if a carrier is there when you look.
 
 ## Inmarsat-C (STD-C, L band)
 

@@ -435,7 +435,7 @@ pub fn line_at(spectrum_db: &[f32], span_hz: f64, off_hz: f64) -> Option<Option<
         (r0..=r1).map(|d| at(kp - d) + at(kp + d)).sum::<f32>() / (2 * (r1 - r0 + 1)) as f32;
     let line = peak - floor >= LINE_OVER_FLOOR_DB && peak - skirt >= LINE_OVER_SKIRT_DB;
     // The bin's centre.
-    Some(line.then(|| ((kp as f64 + 0.5) / n as f64 - 0.5) * span_hz))
+    Some(line.then_some(((kp as f64 + 0.5) / n as f64 - 0.5) * span_hz))
 }
 
 /// A satellite the lines in view point to.

@@ -69,7 +69,7 @@ impl TxStatus {
     /// the modulator keeps up with the radio.
     pub fn rate(&self) -> Option<f64> {
         let t = self.started?.elapsed().as_secs_f64();
-        (t > 0.5).then(|| self.samples as f64 / t)
+        (t > 0.5).then_some(self.samples as f64 / t)
     }
 
     /// The share of the channel's TS that is the input's (the rest nulls).

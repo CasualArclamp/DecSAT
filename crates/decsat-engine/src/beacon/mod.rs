@@ -996,7 +996,7 @@ impl BeaconRx {
         let (num, den) = self.drift.iter().fold((0.0, 0.0), |(a, b), (t, f)| {
             (a + (t - mt) * (f - mf), b + (t - mt) * (t - mt))
         });
-        (den > 0.0).then(|| 60.0 * num / den)
+        (den > 0.0).then_some(60.0 * num / den)
     }
 
     /// Look for telemetry in the phase gathered.
