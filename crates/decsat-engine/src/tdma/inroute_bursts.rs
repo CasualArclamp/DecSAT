@@ -575,7 +575,7 @@ fn map_inroutes(pool: &PoolView, view: &HubView) -> Option<(f64, Vec<Carrier>)> 
             sxy += t * v;
         }
         let d = ((n * sxx - sx * sx) * (n * syy - sy * sy)).sqrt();
-        (n > 8.0 && d > 0.0).then(|| (n * sxy - sx * sy) / d)
+        (n > 8.0 && d > 0.0).then_some((n * sxy - sx * sy) / d)
     };
     // Coarse steps a sixth of the narrowest carrier's skirt (the fit's peak
     // is as wide as a skirt), then a fine pass round the best. (At 2 kHz

@@ -1270,7 +1270,7 @@ impl CidRx {
         // Drift in samples a bit is the clock offset: a positive drift is
         // the timing loop stepping earlier, the chips arriving faster.
         self.stats.clock_ppm =
-            (self.since_lock > 300).then(|| self.drift / (CHIPS * SPS) as f64 * 1e6);
+            (self.since_lock > 300).then_some(self.drift / (CHIPS * SPS) as f64 * 1e6);
         let mut terr = terr + kp * x + self.drift;
         let mut next = t + l4;
         if terr > 0.5 {
