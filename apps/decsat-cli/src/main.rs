@@ -1157,7 +1157,9 @@ fn scan_vfo(
     let bw = match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
         DecoderKind::Stdc => bw.max(STDC_VFO_BW),
-        DecoderKind::Aero => bw.max(decsat_engine::aero::vfo_width(symbol_rate)),
+        // Its own width, not the room there is: in a wider VFO the
+        // receiver takes in the channels 5 kHz either side and never locks.
+        DecoderKind::Aero => decsat_engine::aero::vfo_width(symbol_rate),
         _ => bw,
     };
     let mut s = decsat_engine::VfoSettings::new(name, offset_hz, bw, kind);

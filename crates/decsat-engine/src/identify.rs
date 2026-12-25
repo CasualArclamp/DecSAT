@@ -304,8 +304,9 @@ pub fn aero_candidate(rs: Option<f64>, vfo_bandwidth_hz: f64) -> bool {
 }
 
 /// The fastest symbol rate Identify may measure on an Aero channel, Bd: the
-/// 21000 bit/s one's 10.5 kBd, with room for a poor estimate.
-const AERO_MAX_RS: f64 = 16_000.0;
+/// 21000 bit/s one's 10.5 kBd, with room for a poor estimate (a 600 bit/s
+/// channel in a 20 kHz VFO measured up to 20 kBd).
+const AERO_MAX_RS: f64 = 25_000.0;
 
 /// What Identify says of an Aero channel, from what the receiver read.
 fn aero_identification(a: crate::aero::Found, band: &crate::BandEstimate) -> Identification {
@@ -1606,12 +1607,11 @@ fn identify_with(x: &[Iq], rate: f64, bandwidth: Option<f64>, beacons: bool) -> 
     // An Inmarsat Classic Aero channel: DecAero's receiver reads it, and its
     // signal units' checksums pass. First, as it is sure when it says yes
     // and quick when it says no; the looks below read an Aero channel as
-    // BPSK, DVB-S-like QPSK, a K = 7 code or several carriers. In a wider
-    // VFO than a slow channel's only on a lone carrier.
+    // BPSK, DVB-S-like QPSK, a K = 7 code or several carriers. Also when the
+    // band has a gap: a lone slow channel in `scan`'s 20 kHz VFO reads so.
     let width = bandwidth.unwrap_or(rate).min(rate);
     if beacons
         && band.symbol_rate_hz <= AERO_MAX_RS
-        && (stdc_narrow_vfo(width) || !band.gap)
         && let Some(a) = crate::aero::look(x, rate, width, band.center_hz)
     {
         return aero_identification(a, &band);

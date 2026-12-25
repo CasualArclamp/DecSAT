@@ -230,7 +230,8 @@ pub fn pick(ident: &Identification) -> Result<DecoderKind, Outcome> {
 pub fn vfo_width(kind: DecoderKind, bw: f64, symbol_rate: Option<f64>) -> f64 {
     match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
-        DecoderKind::Aero => bw.max(decsat_engine::aero::vfo_width(symbol_rate)),
+        // Its own width: a wider VFO takes in the channels 5 kHz either side.
+        DecoderKind::Aero => decsat_engine::aero::vfo_width(symbol_rate),
         _ => bw,
     }
 }
@@ -823,10 +824,10 @@ mod tests {
         };
         id.constellation = Some(ConstellationGuess::Qpsk);
         assert_eq!(pick(&id), Ok(DecoderKind::Aero));
-        // Wide enough for its receiver, a wider VFO kept.
+        // Its receiver's width, whatever room there is.
         assert_eq!(vfo_width(DecoderKind::Aero, 1e3, Some(600.0)), 4e3);
         assert_eq!(vfo_width(DecoderKind::Aero, 9e3, Some(5250.0)), 12e3);
-        assert_eq!(vfo_width(DecoderKind::Aero, 9e3, Some(600.0)), 9e3);
+        assert_eq!(vfo_width(DecoderKind::Aero, 9e3, Some(600.0)), 4e3);
         // Decoded once a signal unit's checksum is good.
         let s = VfoSettings::new("t", 0.0, 12e3, DecoderKind::Aero);
         let mut st = VfoStatus::default();

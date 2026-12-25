@@ -6700,3 +6700,16 @@ card show them in words. Before, both were hex in the text.
   at 1545.303 MHz, all ground to aircraft.
 - **Not tested on air:** aircraft to ground, and messages of several blocks.
 - **Not done:** AFN log-ons (label A0) stay as text.
+
+## Aero corrections before the merge of PR 127 (2026-12-25)
+
+- **`scan --decode` and the survey** give an Aero VFO its channel's own
+  width. Before, the VFO took all the room between its neighbours, and the
+  receiver did not lock when channels were 5 kHz away on both sides.
+- **Identify** looks for Aero also when the band has a gap. Before, it did
+  not name a lone 600 bit/s channel in `scan`'s 20 kHz VFO.
+- **CPDLC and ADS-C requests** are read for registrations of seven
+  characters (`B-18901`), which have no dot before them.
+- **Measured** with `scan --decode --only aero` on two 60 s recordings: 6
+  channels decoded before and 17 to 20 after, and 11 before and 17 after.
+- **Not tested:** the survey in the GUI window.

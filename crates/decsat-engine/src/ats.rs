@@ -40,7 +40,7 @@ fn wrapper(text: &str) -> Option<(usize, usize)> {
         .iter()
         .enumerate()
         .filter_map(|(k, (name, _))| {
-            let dot = text.find(&format!(".{name}."))?;
+            let dot = text.find(&format!(".{name}"))?;
             let start = dot.checked_sub(7)?;
             let address = text.get(start..dot)?;
             address
@@ -569,5 +569,25 @@ mod tests {
         assert_eq!(continuation("F58BNZ0124A1B2", true), "A1B2");
         assert_eq!(continuation("F58BNZ0124#M1BA1B2", true), "A1B2");
         assert_eq!(continuation("short", true), "");
+    }
+
+    /// A registration of seven characters has no dot before it.
+    #[test]
+    fn a_full_length_registration_reads() {
+        let wrap = |kind: &str, registration: &str, hex: &str, data: &[u8]| {
+            let mut checked = format!("{kind}{registration}").into_bytes();
+            checked.extend_from_slice(data);
+            let crc = crc_622(&checked);
+            format!("/OAKODYA.{kind}{registration}{hex}{crc:04X}")
+        };
+        for (registration, plain) in [(".N783HA", "N783HA"), ("B-18901", "B-18901")] {
+            let a = read(&wrap("ADS", registration, "01", &[1]), false).unwrap();
+            assert!(a.checksum_ok);
+            assert_eq!(a.json["registration"], plain);
+            assert_eq!(a.words, "ADS-C from OAKODYA: cancel all contracts");
+            let a = read(&wrap("DR1", registration, "", &[]), false).unwrap();
+            assert!(a.checksum_ok);
+            assert_eq!(a.json["type_name"], "disconnect request");
+        }
     }
 }
