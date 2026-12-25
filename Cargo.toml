@@ -6,7 +6,7 @@ members = ["crates/*", "apps/*"]
 exclude = ["third_party/libairspy-rs"]
 
 [workspace.package]
-version = "1.21.0"
+version = "1.22.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/CasualArclamp/DecSAT"
