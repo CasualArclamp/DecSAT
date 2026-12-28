@@ -168,6 +168,8 @@ fn cubic(y: &[C32], t: f64) -> C32 {
 
 pub struct FrontEnd {
     fs_in: f64,
+    /// Symbol rate of the bearer this front end is tuned to (Bd).
+    rs: f64,
     res: Resampler,
     mf: Fir,
     // carrier NCO (applied at 4 sps before the matched filter)
@@ -192,9 +194,18 @@ pub struct FrontEnd {
 
 impl FrontEnd {
     pub fn new(fs_in: f64) -> Self {
-        let fs4 = spec::F80T45X8B.rs * SPS as f64;
+        Self::new_rs(fs_in, spec::F80T45X8B.rs)
+    }
+
+    /// Like [`new`](Self::new) but for a bearer at a different symbol rate,
+    /// e.g. the narrow F80T1Q bearer at 33.6 kBd. Only the resampler's output
+    /// rate and the carrier/AGC scaling depend on `rs`; everything else in the
+    /// chain is symbol-rate agnostic.
+    pub fn new_rs(fs_in: f64, rs: f64) -> Self {
+        let fs4 = rs * SPS as f64;
         FrontEnd {
             fs_in,
+            rs,
             res: Resampler::new(fs_in, fs4),
             mf: Fir::new(rrc(spec::ROLLOFF, SPS, MF_SPAN)),
             nco_phase: 0.0,
@@ -221,10 +232,10 @@ impl FrontEnd {
     /// Carrier correction in Hz (positive removes a positive offset); the
     /// phase carries on from where it was.
     pub fn set_carrier_hz(&mut self, hz: f64) {
-        self.nco_w = 2.0 * PI * hz / (spec::F80T45X8B.rs * SPS as f64);
+        self.nco_w = 2.0 * PI * hz / (self.rs * SPS as f64);
     }
     pub fn carrier_hz(&self) -> f64 {
-        self.nco_w * spec::F80T45X8B.rs * SPS as f64 / (2.0 * PI)
+        self.nco_w * self.rs * SPS as f64 / (2.0 * PI)
     }
 
     /// Feed baseband; appends recovered symbols (one per symbol period).
@@ -242,7 +253,7 @@ impl FrontEnd {
         self.mf.process(&self.scratch_a, &mut self.scratch_b);
 
         // AGC to unit power (one-pole on |y|^2, ~0.05 s)
-        let a = 1.0 / (0.05 * spec::F80T45X8B.rs as f32 * SPS as f32);
+        let a = 1.0 / (0.05 * self.rs as f32 * SPS as f32);
         for v in self.scratch_b.iter_mut() {
             self.pwr += a * (v.norm_sqr() * SPS as f32 - self.pwr);
             let g = 1.0 / self.pwr.max(1e-12).sqrt();

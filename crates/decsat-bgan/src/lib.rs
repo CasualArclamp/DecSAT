@@ -4,6 +4,7 @@
 pub mod fec;
 pub mod frame;
 pub mod frontend;
+pub mod f80t1q;
 pub mod layers;
 pub mod rx;
 pub mod session;
