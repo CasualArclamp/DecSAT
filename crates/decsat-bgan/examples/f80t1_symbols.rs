@@ -97,6 +97,30 @@ fn main() {
                     blocks.len() - dec,
                     pp
                 );
+                // Reassemble into CRC-valid BCtPDUs and read the BulletinBoard.
+                let r = decsat_bgan::f80t1q_reasm::reassemble(&blocks);
+                let mut pb = Vec::new();
+                for p in &r.pdus {
+                    pb.extend_from_slice(&(p.bytes.len() as u16).to_le_bytes());
+                    pb.extend_from_slice(&p.bytes);
+                }
+                let rp = format!("{out}/pdus.bin");
+                std::fs::File::create(&rp).unwrap().write_all(&pb).unwrap();
+                println!(
+                    "reassembly: {} CRC-valid BCtPDUs ({} broadcast), {} BulletinBoards parsed, wrote {}",
+                    r.pdus.len(),
+                    r.broadcast,
+                    r.bulletins.len(),
+                    rp
+                );
+                // BulletinBoard field decode is wired via the existing layer,
+                // but its bit offset (BCTPDU_HDR_BITS) was measured on the wide
+                // bearer; for this bearer the fields are not yet calibrated, so
+                // they are shown as experimental, not relied upon.
+                if let Some(bb) = r.bulletins.first() {
+                    println!("  BulletinBoard field decode (experimental, offset uncalibrated for this bearer):");
+                    println!("    e.g. {bb}");
+                }
             }
             Err(e) => eprintln!("FEC not run: {e}"),
         }
