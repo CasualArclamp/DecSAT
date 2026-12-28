@@ -273,6 +273,79 @@ pub fn decode_frames(frames: &[Frame], level: &str) -> Result<Vec<BlockOut>, Tab
     Ok(out)
 }
 
+/// All QPSK coding levels this bearer defines (Annex C file names), strongest
+/// coding first. `R` is spelled `RE` in the files but named `R` here.
+pub const Q_LEVELS: [&str; 9] = ["L8", "L7", "L6", "L5", "L4", "L3", "L2", "L1", "R"];
+
+type Loaded = (LevelTables, Vec<bool>, Vec<bool>);
+
+fn load_candidates(levels: &[&str]) -> Vec<Loaded> {
+    levels
+        .iter()
+        .filter_map(|l| load_level(l).ok())
+        .map(|t| {
+            let (pm, qm) = parity_masks(&t);
+            (t, pm, qm)
+        })
+        .collect()
+}
+
+/// Decode every block, detecting each block's coding level. Block 0 of a frame
+/// takes the frame's UW level; blocks 1-3 are searched over `candidates`
+/// (default [`Q_LEVELS`]) and take the first level that passes acceptance, so
+/// the ~40 % of blocks coded for stronger terminals are reached too. The
+/// forward bearer changes code rate block by block (clause 5.3.3).
+pub fn decode_frames_auto(frames: &[Frame], candidates: &[&str]) -> Result<Vec<BlockOut>, TableError> {
+    let cand = if candidates.is_empty() { &Q_LEVELS[..] } else { candidates };
+    let loaded = load_candidates(cand);
+    if loaded.is_empty() {
+        return Err(TableError::NotFound("no QPSK level tables".into()));
+    }
+    // orientation: resolve once on the strongest level (first loaded).
+    let (t0, pm0, qm0) = &loaded[0];
+    let (rot, conj) = resolve_orientation(frames, t0, pm0, qm0);
+
+    let mut dec = TurboDecoder::new();
+    let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut out = Vec::new();
+    for f in frames {
+        let d = f.data_symbols();
+        for b in 0..4 {
+            let sym = &d[b * 640..(b + 1) * 640];
+            // block 0: trust the UW level; else search the candidates.
+            let fixed = if b == 0 {
+                loaded.iter().position(|(t, _, _)| t.level == f.level)
+            } else {
+                None
+            };
+            let order: Vec<usize> = match fixed {
+                Some(i) => vec![i],
+                None => (0..loaded.len()).collect(),
+            };
+            let mut best: Option<BlockOut> = None;
+            for &i in &order {
+                let (t, pm, qm) = &loaded[i];
+                let o = decode_block(
+                    sym, t, rot, conj, pm, qm, &mut dec, &mut sl, &mut ls, &mut lp, &mut lq,
+                );
+                let take = match &best {
+                    None => true,
+                    Some(bo) => o.agreement > bo.agreement,
+                };
+                let accepted = o.decoded;
+                if take {
+                    best = Some(o);
+                }
+                if accepted {
+                    break; // first level that passes wins
+                }
+            }
+            out.push(best.unwrap());
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +358,66 @@ mod tests {
         assert_eq!((d, df, fecsy), (2, 6, 1));
         // data idx 0 -> kind 0 pos 0; q idx 13 -> kind 2 pos 13-12=1
         assert_eq!(slots, vec![0, (2 << 16) | 1]);
+    }
+}
+
+#[cfg(test)]
+mod roundtrip {
+    //! Clean-channel round trip with the real SRCC codec: encode a random
+    //! block, map it to QPSK, decode it. Validates that per-level tables and
+    //! the demap are self-consistent (and thus that level detection can tell
+    //! levels apart). Skipped when the ETSI Annex C tables are not present.
+    use super::*;
+    use crate::turbo::turbo_encode;
+
+    fn map_symbols(df: &[u8], p: &[u8], q: &[u8], t: &LevelTables) -> Vec<C32> {
+        // combined streams concatenated as data|p|q, each length DF.
+        let bit = |kind: usize, pos: usize| -> f32 {
+            let b = match kind {
+                0 => df[pos],
+                1 => p[pos],
+                _ => q[pos],
+            };
+            if b == 1 { 1.0 } else { -1.0 } // bit 1 -> +axis (demap convention)
+        };
+        let mut sym = vec![C32::new(0.0, 0.0); t.fecsy];
+        for i in 0..t.slots.len() {
+            let (k, pos) = t.slot(i);
+            let v = bit(k as usize, pos) / std::f32::consts::SQRT_2;
+            let s = i / 2;
+            if i % 2 == 0 {
+                sym[s].re = v;
+            } else {
+                sym[s].im = v;
+            }
+        }
+        sym
+    }
+
+    fn try_level(level: &str) {
+        let t = match load_level(level) {
+            Ok(t) => t,
+            Err(_) => return, // no tables in this environment: skip
+        };
+        let info: Vec<u8> = (0..t.d).map(|i| ((i * 2654435761) >> 13 & 1) as u8).collect();
+        let (df, p, q) = turbo_encode(&info, &t.perm);
+        let sym = map_symbols(&df, &p, &q, &t);
+        let (pm, qm) = parity_masks(&t);
+        let mut dec = TurboDecoder::new();
+        let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let o = decode_block(&sym, &t, 0, false, &pm, &qm, &mut dec, &mut sl, &mut ls, &mut lp, &mut lq);
+        assert!(
+            o.agreement > 0.99,
+            "{level}: clean block agreement {} (want ~1.0)",
+            o.agreement
+        );
+        assert!(o.decoded, "{level}: clean block not accepted");
+    }
+
+    #[test]
+    fn clean_blocks_round_trip_all_levels() {
+        for l in Q_LEVELS {
+            try_level(l);
+        }
     }
 }

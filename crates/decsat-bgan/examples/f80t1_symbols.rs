@@ -60,13 +60,26 @@ fn main() {
     // the payload. Needs the ETSI Annex C tables (DECSAT_BGAN_ANNEX or cwd).
     if let Some(i) = a.iter().position(|s| s == "--fec") {
         let level = a.get(i + 1).map(String::as_str).unwrap_or("L8");
-        match decsat_bgan::f80t1q_fec::decode_frames(&frames, level) {
+        // `--fec auto` detects each block's level; `--fec L8` fixes it.
+        let res = if level == "auto" {
+            decsat_bgan::f80t1q_fec::decode_frames_auto(&frames, &[])
+        } else {
+            decsat_bgan::f80t1q_fec::decode_frames(&frames, level)
+        };
+        match res {
             Ok(blocks) => {
                 let dec = blocks.iter().filter(|b| b.decoded).count();
                 let idle = blocks
                     .iter()
                     .filter(|b| b.decoded && b.payload.iter().filter(|&&x| x != 0).count() <= 8)
                     .count();
+                if level == "auto" {
+                    let mut by_lvl = std::collections::BTreeMap::<&str, usize>::new();
+                    for b in blocks.iter().filter(|b| b.decoded) {
+                        *by_lvl.entry(b.level.as_str()).or_default() += 1;
+                    }
+                    println!("FEC auto: decoded by level {by_lvl:?}");
+                }
                 let mut pb = Vec::new();
                 for (n, b) in blocks.iter().enumerate() {
                     if b.decoded {
