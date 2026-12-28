@@ -55,4 +55,37 @@ fn main() {
         p,
         data.len() / 8
     );
+
+    // Optional FEC: `--fec <level>` runs demap + turbo + descramble and writes
+    // the payload. Needs the ETSI Annex C tables (DECSAT_BGAN_ANNEX or cwd).
+    if let Some(i) = a.iter().position(|s| s == "--fec") {
+        let level = a.get(i + 1).map(String::as_str).unwrap_or("L8");
+        match decsat_bgan::f80t1q_fec::decode_frames(&frames, level) {
+            Ok(blocks) => {
+                let dec = blocks.iter().filter(|b| b.decoded).count();
+                let idle = blocks
+                    .iter()
+                    .filter(|b| b.decoded && b.payload.iter().filter(|&&x| x != 0).count() <= 8)
+                    .count();
+                let mut pb = Vec::new();
+                for (n, b) in blocks.iter().enumerate() {
+                    if b.decoded {
+                        pb.extend_from_slice(&[(n >> 2) as u8, ((n >> 10) & 0xff) as u8, (n & 3) as u8]);
+                        pb.extend_from_slice(&b.payload);
+                    }
+                }
+                let pp = format!("{out}/payload_{level}.bin");
+                std::fs::File::create(&pp).unwrap().write_all(&pb).unwrap();
+                println!(
+                    "FEC {level}: blocks={} decoded={} (idle={}, other-level={}), wrote {}",
+                    blocks.len(),
+                    dec,
+                    idle,
+                    blocks.len() - dec,
+                    pp
+                );
+            }
+            Err(e) => eprintln!("FEC not run: {e}"),
+        }
+    }
 }
