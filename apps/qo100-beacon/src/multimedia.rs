@@ -730,6 +730,7 @@ impl Page {
         caption(ui, "FILES");
         ui.add_space(4.0);
         let done = v.map_or(&[][..], |v| &v.files[..]);
+        let waiting = v.map_or(&[][..], |v| &v.waiting[..]);
         if let Some(f) = v.and_then(|v| v.arriving.as_ref()) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&f.name).size(12.5).color(TEXT));
@@ -747,7 +748,7 @@ impl Page {
             fill.set_width(rect.width() * f.have as f32 / f.frames.max(1) as f32);
             p.rect_filled(fill, CornerRadius::ZERO, ACCENT);
             ui.add_space(6.0);
-        } else if done.is_empty() {
+        } else if done.is_empty() && waiting.is_empty() {
             ui.label(
                 RichText::new("None yet. A bulletin takes about 20 s; the beacon repeats them.")
                     .size(12.0)
@@ -758,24 +759,37 @@ impl Page {
         let live = v
             .and_then(|v| v.arriving.as_ref())
             .filter(|f| f.so_far.is_some());
-        if done.is_empty() && live.is_none() {
+        // So can the ones that wait for their missing frames.
+        let parts = || waiting.iter().filter(|f| f.so_far.is_some());
+        if done.is_empty() && live.is_none() && parts().next().is_none() {
             return;
         }
         let shown = self
             .picked
-            .and_then(|id| done.iter().chain(live).find(|f| f.id == id))
+            .and_then(|id| done.iter().chain(live).chain(parts()).find(|f| f.id == id))
             .or(live)
-            .or(done.last());
+            .or(done.last())
+            .or(parts().next());
         let shown_id = shown.map(|f| f.id);
         ui.horizontal_wrapped(|ui| {
-            for f in live.into_iter().chain(done.iter().rev()) {
+            for f in live.into_iter().chain(done.iter().rev()).chain(parts()) {
+                let is_live = live.is_some_and(|l| l.id == f.id);
                 let name = if f.complete() {
                     f.name.clone()
-                } else {
+                } else if is_live {
                     format!("{} (arriving)", f.name)
+                } else {
+                    format!("{} ({} of {})", f.name, f.have, f.frames)
                 };
-                if ui.selectable_label(shown_id == Some(f.id), name).clicked() {
+                let label = ui.selectable_label(shown_id == Some(f.id), name);
+                if label.clicked() {
                     self.picked = Some(f.id);
+                }
+                if !f.complete() && !is_live {
+                    label.on_hover_text(
+                        "Frames of this file were missed. They are filled in when the \
+                         beacon sends the file again.",
+                    );
                 }
             }
             // The file itself, as it was sent (unzipped), to keep.

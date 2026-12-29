@@ -2162,6 +2162,12 @@ fn print_hs(v: &decsat_engine::beacon::hs::HsView) {
             f.name, f.have, f.frames
         );
     }
+    for f in &v.waiting {
+        println!(
+            "  file \"{}\": {} of {} frames, the rest when it is sent again",
+            f.name, f.have, f.frames
+        );
+    }
     for f in &v.files {
         println!("  file \"{}\": {} bytes, complete", f.name, f.len);
         if let Some((inner, data)) = &f.inside {

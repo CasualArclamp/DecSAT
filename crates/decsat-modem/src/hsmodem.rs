@@ -556,10 +556,11 @@ impl HsFrame {
             },
             KIND_IMAGE | KIND_ASCII_FILE | KIND_HTML_FILE | KIND_BINARY_FILE => {
                 if matches!(self.place, Place::First | Place::Single) {
+                    let (name, id, len) = first_frame_header(p);
                     Content::FileStart {
-                        name: text(&p[..50]),
-                        id: u16::from_be_bytes([p[50], p[51]]),
-                        len: (p[52] as usize) << 16 | (p[53] as usize) << 8 | p[54] as usize,
+                        name,
+                        id,
+                        len,
                         data_at: FILE_HEADER_BYTES,
                     }
                 } else {
@@ -777,101 +778,264 @@ pub fn unzip_so_far(zip: &[u8]) -> Option<(String, Vec<u8>)> {
     (!out.is_empty()).then_some((name, out))
 }
 
-/// Puts files together from their frames. The beacon sends each file over
-/// and over: frames missed one time round are filled in the next.
+/// Frames held that belong to one file, from one sending or several.
+#[derive(Debug)]
+struct Held {
+    /// What is known of the file. Its name, length and frame count mean
+    /// nothing until the first frame (which has the header) is in.
+    file: HsFile,
+    /// Each frame's payload. Once the header is in, one place for each
+    /// frame; until then, as far as the highest frame received.
+    parts: Vec<Option<Vec<u8>>>,
+    /// Frames in all, once the header or the last frame has said.
+    total: Option<usize>,
+}
+
+impl Held {
+    fn new(kind: u8) -> Self {
+        Held {
+            file: HsFile {
+                name: String::new(),
+                id: 0,
+                kind,
+                len: 0,
+                have: 0,
+                frames: 0,
+                data: None,
+                inside: None,
+                so_far: None,
+            },
+            parts: Vec::new(),
+            total: None,
+        }
+    }
+
+    /// The first frame is in, so the file's name and length are known.
+    fn named(&self) -> bool {
+        self.part(0).is_some()
+    }
+
+    fn part(&self, n: usize) -> Option<&Vec<u8>> {
+        self.parts.get(n)?.as_ref()
+    }
+
+    /// Whether a frame can be this file's: its type and number fit, and it
+    /// does not differ from the same frame already held.
+    fn fits(&self, kind: u8, n: usize, last: bool, payload: &[u8]) -> bool {
+        kind == self.file.kind
+            && match self.total {
+                Some(total) => n < total && last == (n + 1 == total),
+                None => !last || n + 1 >= self.parts.len(),
+            }
+            && self.part(n).is_none_or(|p| p == payload)
+    }
+
+    /// Whether the frames in `other` are of the same file: at least one
+    /// frame is in both, and nothing disagrees.
+    fn same_file(&self, other: &Held) -> bool {
+        let mut shared = false;
+        for (n, part) in other.parts.iter().enumerate() {
+            let Some(part) = part else { continue };
+            // An unknown total: `last` as this one would have it.
+            let last = match other.total {
+                Some(total) => n + 1 == total,
+                None => self.total == Some(n + 1),
+            };
+            if !self.fits(other.file.kind, n, last, part) {
+                return false;
+            }
+            shared |= self.part(n).is_some();
+        }
+        shared
+            && match (self.total, other.total) {
+                (Some(a), Some(b)) => a == b,
+                (None, Some(b)) => self.parts.len() <= b,
+                _ => true,
+            }
+    }
+
+    /// Take in a frame that [`Held::fits`]; whether it was a new one.
+    fn add(&mut self, n: usize, last: bool, payload: &[u8]) -> bool {
+        if self.part(n).is_some() {
+            return false;
+        }
+        if self.parts.len() <= n {
+            self.parts.resize(n + 1, None);
+        }
+        self.parts[n] = Some(payload.to_vec());
+        self.file.have += 1;
+        if last {
+            self.total = Some(n + 1);
+        }
+        true
+    }
+
+    /// Read what the frames held give: the header, then the whole file, or
+    /// the start of it. `false` when the CRC says that they are not all of
+    /// one file.
+    fn read(&mut self) -> bool {
+        let Some(first) = self.part(0) else {
+            return true;
+        };
+        if self.file.frames == 0 {
+            let header = first_frame_header(first);
+            let frames = (header.2 + FILE_HEADER_BYTES).div_ceil(PAYLOAD_BYTES);
+            if self.parts.len() > frames || self.total.is_some_and(|t| t != frames) {
+                return false;
+            }
+            (self.file.name, self.file.id, self.file.len) = header;
+            self.file.frames = frames;
+            self.total = Some(frames);
+            self.parts.resize(frames, None);
+        }
+        // The frames from the first up to the first one missing.
+        let run: Vec<u8> = self
+            .parts
+            .iter()
+            .map_while(|p| p.as_ref())
+            .flatten()
+            .copied()
+            .collect();
+        let sent = &run[FILE_HEADER_BYTES..];
+        if self.file.have < self.file.frames {
+            self.file.so_far = unzip_so_far(sent);
+            return true;
+        }
+        let data = sent[..self.file.len].to_vec();
+        if crc16(&data) != self.file.id {
+            return false;
+        }
+        self.file.so_far = None;
+        self.file.inside = unzip_first(&data);
+        self.file.data = Some(data);
+        true
+    }
+}
+
+/// The header at the start of a file's first frame: name, CRC-16, length.
+fn first_frame_header(p: &[u8]) -> (String, u16, usize) {
+    (
+        text(&p[..50]),
+        u16::from_be_bytes([p[50], p[51]]),
+        (p[52] as usize) << 16 | (p[53] as usize) << 8 | p[54] as usize,
+    )
+}
+
+/// Puts files together from their frames. The beacon sends its files in
+/// turn, over and over: frames missed in one sending are filled in from
+/// the next, however many other files come between.
+///
+/// Only a file's first frame says which file it is. When that one is
+/// missed, the frames after it are held without a name until one of them
+/// is the same as a frame of a file already held.
 #[derive(Debug, Default)]
 pub struct Files {
-    /// The file whose frames are arriving, and each frame's payload.
-    current: Option<(HsFile, Vec<Option<Vec<u8>>>)>,
+    /// Whole files and parts of files, the one sent latest at the end.
+    held: Vec<Held>,
+    /// The last of `held` is being sent now.
+    sending: bool,
+    /// The number of the last file frame, and the other frames since it.
+    last: usize,
+    others: usize,
     /// Files finished, oldest first.
     pub done: Vec<HsFile>,
 }
 
 /// Finished files kept.
 const FILES_KEPT: usize = 8;
+/// Files whose frames are kept, whole or not.
+const FILES_HELD: usize = 16;
+/// Frames of other types in a row that say a file's sending is over. In a
+/// sending, every third frame is the file's (recorded November 2026).
+const SENDING_OVER: usize = 12;
 
 impl Files {
     /// The file now arriving, if it is not yet whole.
     pub fn arriving(&self) -> Option<&HsFile> {
-        self.current
-            .as_ref()
-            .map(|(f, _)| f)
-            .filter(|f| !f.complete())
+        self.held
+            .last()
+            .filter(|h| self.sending && h.named() && !h.file.complete())
+            .map(|h| &h.file)
     }
 
-    pub fn push(&mut self, frame: &HsFrame) {
-        match frame.content() {
-            Content::FileStart { name, id, len, .. } => {
-                let same = self
-                    .current
-                    .as_ref()
-                    .is_some_and(|(f, _)| f.id == id && f.len == len);
-                if !same {
-                    let frames = (len + FILE_HEADER_BYTES).div_ceil(PAYLOAD_BYTES);
-                    let file = HsFile {
-                        name,
-                        id,
-                        kind: frame.kind,
-                        len,
-                        have: 0,
-                        frames,
-                        data: None,
-                        inside: None,
-                        so_far: None,
-                    };
-                    self.current = Some((file, vec![None; frames]));
+    /// Files whose sending is over with frames missed, latest first: they
+    /// wait for the beacon to send them again.
+    pub fn waiting(&self) -> impl Iterator<Item = &HsFile> {
+        self.held
+            .iter()
+            .rev()
+            .skip(self.sending as usize)
+            .filter(|h| h.named() && !h.file.complete())
+            .map(|h| &h.file)
+    }
+
+    /// Take the next good frame, of any type (the others show when a
+    /// sending is over). Whether anything here has changed.
+    pub fn push(&mut self, frame: &HsFrame) -> bool {
+        let start = match frame.content() {
+            Content::FileStart { .. } => true,
+            Content::FileData => false,
+            _ => {
+                self.others += 1;
+                let over = self.sending && self.others >= SENDING_OVER;
+                self.sending &= !over;
+                return over;
+            }
+        };
+        let n = if start { 0 } else { frame.counter as usize };
+        let last = matches!(frame.place, Place::Last | Place::Single);
+        let (kind, payload) = (frame.kind, &frame.payload[..]);
+        // The next frame of the file being sent, or another file (or the
+        // same one again) whose start was missed?
+        let goes_on = !start
+            && self.sending
+            && n > self.last
+            && self
+                .held
+                .last()
+                .is_some_and(|h| h.fits(kind, n, last, payload));
+        if !goes_on {
+            self.held.push(Held::new(kind));
+        }
+        (self.sending, self.last, self.others) = (!last, n, 0);
+        let mut now = self.held.pop().expect("one was just put there");
+        let new = now.add(n, last, payload);
+        // Frames of the same file from before: put the two together.
+        // Rust note: `position` ends its borrow of `held`, so `remove` can
+        // take the entry out.
+        if new && let Some(at) = self.held.iter().rposition(|h| h.same_file(&now)) {
+            let mut before = self.held.remove(at);
+            for (n, part) in now.parts.iter().enumerate() {
+                if let Some(part) = part {
+                    before.add(n, now.total == Some(n + 1), part);
                 }
             }
-            Content::FileData => {}
-            _ => return,
+            now = before;
         }
-        let Some((file, parts)) = self.current.as_mut() else {
-            return;
-        };
-        let n = frame.counter as usize;
-        // A frame that cannot be this file's: another file's, its start
-        // missed. Wait for the next start.
-        let last = frame.place == Place::Last || frame.place == Place::Single;
-        if frame.kind != file.kind || n >= parts.len() || last != (n + 1 == parts.len()) {
-            if !file.complete() {
-                self.current = None;
+        if new && !now.file.complete() {
+            if !now.read() {
+                // Frames of two files were mixed: start again.
+                self.sending = false;
+                return true;
             }
-            return;
-        }
-        if file.complete() || parts[n].is_some() {
-            return;
-        }
-        parts[n] = Some(frame.payload.clone());
-        file.have += 1;
-        if file.have < file.frames {
-            // What can be read already: the frames from the first up to
-            // the first one missing.
-            let run: Vec<u8> = parts
-                .iter()
-                .map_while(|p| p.as_ref())
-                .flatten()
-                .copied()
-                .collect();
-            if run.len() > FILE_HEADER_BYTES {
-                file.so_far = unzip_so_far(&run[FILE_HEADER_BYTES..]);
+            if now.named() {
+                // A new issue of a file: the old one will not come again.
+                self.held
+                    .retain(|h| h.file.complete() || !h.named() || h.file.name != now.file.name);
             }
-            return;
+            if now.file.complete() {
+                self.done.retain(|f| f.id != now.file.id);
+                self.done.push(now.file.clone());
+                if self.done.len() > FILES_KEPT {
+                    self.done.remove(0);
+                }
+            }
         }
-        file.so_far = None;
-        let all: Vec<u8> = parts.iter().flatten().flatten().copied().collect();
-        let data = all[FILE_HEADER_BYTES..FILE_HEADER_BYTES + file.len].to_vec();
-        if crc16(&data) != file.id {
-            // Frames of two files were mixed: start again.
-            self.current = None;
-            return;
+        self.held.push(now);
+        if self.held.len() > FILES_HELD {
+            self.held.remove(0);
         }
-        file.inside = unzip_first(&data);
-        file.data = Some(data);
-        self.done.retain(|f| f.id != file.id);
-        self.done.push(file.clone());
-        if self.done.len() > FILES_KEPT {
-            self.done.remove(0);
-        }
+        true
     }
 }
 
@@ -1153,39 +1317,25 @@ mod tests {
         assert_ne!(rs_correct(&mut worse), Some(17));
     }
 
-    #[test]
-    fn a_file_comes_together_over_two_sendings() {
-        // A stored (not deflated) ZIP of one small text file, by hand.
-        let inner = b"QO-100 multimedia beacon test bulletin. ".repeat(12);
-        let crc = {
-            // CRC-32 as ZIP has it, bit by bit.
-            let mut c = 0xFFFF_FFFFu32;
-            for &b in &inner {
-                c ^= b as u32;
-                for _ in 0..8 {
-                    c = if c & 1 == 1 {
-                        c >> 1 ^ 0xEDB8_8320
-                    } else {
-                        c >> 1
-                    };
-                }
-            }
-            !c
-        };
+    /// A file's frames as received: a stored (not deflated) ZIP of one
+    /// text file, by hand. And its text.
+    fn sent_file(name: &str, line: &str, lines: usize) -> (Vec<HsFrame>, String) {
+        let inner = line.repeat(lines);
         let mut zip = b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0".to_vec();
-        zip.extend(crc.to_le_bytes());
+        // The ZIP's own CRC-32 is not looked at.
+        zip.extend([0; 4]);
         zip.extend((inner.len() as u32).to_le_bytes());
         zip.extend((inner.len() as u32).to_le_bytes());
-        zip.extend([5, 0, 0, 0]);
-        zip.extend(b"a.blt");
-        zip.extend(&inner);
+        zip.extend([name.len() as u8, 0, 0, 0]);
+        zip.extend(name.as_bytes());
+        zip.extend(inner.as_bytes());
         let mut sent = vec![0u8; FILE_HEADER_BYTES];
-        sent[..5].copy_from_slice(b"a.blt");
+        sent[..name.len()].copy_from_slice(name.as_bytes());
         sent[50..52].copy_from_slice(&crc16(&zip).to_be_bytes());
         sent[52..55].copy_from_slice(&(zip.len() as u32).to_be_bytes()[1..]);
         sent.extend(&zip);
         let chunks: Vec<&[u8]> = sent.chunks(PAYLOAD_BYTES).collect();
-        let frames: Vec<HsFrame> = chunks
+        let frames = chunks
             .iter()
             .enumerate()
             .map(|(n, part)| {
@@ -1198,21 +1348,113 @@ mod tests {
                 decode(&air[SYNC.len()..]).unwrap()
             })
             .collect();
+        (frames, inner)
+    }
+
+    /// One sending as the beacon does it, two waterfall lines before each
+    /// of the file's frames, with some of these missed.
+    fn send(files: &mut Files, frames: &[HsFrame], missed: &[usize]) {
+        let line = received(NB_AIR);
+        for (n, f) in frames.iter().enumerate() {
+            files.push(&line);
+            files.push(&line);
+            if !missed.contains(&n) {
+                files.push(f);
+            }
+        }
+    }
+
+    fn state<'a>(files: impl IntoIterator<Item = &'a HsFile>) -> Vec<(&'a str, usize, usize)> {
+        files
+            .into_iter()
+            .map(|f| (f.name.as_str(), f.have, f.frames))
+            .collect()
+    }
+
+    #[test]
+    fn a_file_comes_together_over_two_sendings() {
+        let (frames, inner) = sent_file("a.blt", "QO-100 test bulletin. ", 22);
         assert_eq!(frames.len(), 3);
         let mut files = Files::default();
-        // First time round the middle frame is lost; second time the last.
+        // First time round the middle frame is lost.
         files.push(&frames[0]);
         // Its start can be read at once.
         let so_far = files.arriving().and_then(HsFile::text).unwrap();
-        assert!(so_far.len() > 100 && inner.starts_with(so_far.as_bytes()));
+        assert!(so_far.len() > 100 && inner.starts_with(&so_far));
         files.push(&frames[2]);
-        assert_eq!(files.arriving().map(|f| (f.have, f.frames)), Some((2, 3)));
-        files.push(&frames[0]);
-        files.push(&frames[1]);
+        // Its last frame is in: it no longer arrives, it waits.
         assert!(files.arriving().is_none());
-        let file = &files.done[0];
-        assert_eq!(file.name, "a.blt");
-        assert_eq!(file.text().unwrap().as_bytes(), inner);
+        assert_eq!(state(files.waiting()), [("a.blt", 2, 3)]);
+        files.push(&frames[0]);
+        assert_eq!(state(files.arriving()), [("a.blt", 2, 3)]);
+        files.push(&frames[1]);
+        assert!(files.arriving().is_none() && files.waiting().next().is_none());
+        assert_eq!(files.done[0].name, "a.blt");
+        assert_eq!(files.done[0].text().unwrap(), inner);
+    }
+
+    #[test]
+    fn a_file_one_frame_short_outlasts_the_files_after_it() {
+        // Issue 130: 60 of 61 frames, then other files, then the same file
+        // with another frame lost.
+        let (a, text) = sent_file("a.blt", "The first bulletin of the two. ", 400);
+        let (b, _) = sent_file("b.blt", "Something else, which is shorter. ", 100);
+        for lost in [0, 7, a.len() - 1] {
+            let mut files = Files::default();
+            send(&mut files, &a, &[lost]);
+            send(&mut files, &b, &[]);
+            assert_eq!(files.done.len(), 1, "lost {lost}");
+            if lost > 0 {
+                assert_eq!(state(files.waiting()), [("a.blt", a.len() - 1, a.len())]);
+            }
+            send(&mut files, &b, &[3]);
+            send(&mut files, &a, &[4]);
+            assert_eq!(files.done.len(), 2, "lost {lost}");
+            assert_eq!(files.done[1].text().unwrap(), text);
+            assert!(files.waiting().next().is_none());
+        }
+    }
+
+    #[test]
+    fn a_sending_without_its_start_is_told_from_the_file_before() {
+        let (a, text_a) = sent_file("a.blt", "The first bulletin of the two. ", 200);
+        let (b, text_b) = sent_file("b.blt", "Something else, which is longer. ", 300);
+        let mut files = Files::default();
+        // Each is short, and the second time each start is missed too.
+        send(&mut files, &a, &[5, a.len() - 1]);
+        send(&mut files, &b, &[9]);
+        send(&mut files, &a, &[0, 1, 2]);
+        send(&mut files, &b, &[0, 1]);
+        let mut texts: Vec<String> = files.done.iter().filter_map(HsFile::text).collect();
+        texts.sort();
+        assert_eq!(texts, [text_b, text_a]);
+    }
+
+    #[test]
+    fn a_new_issue_takes_the_place_of_the_old() {
+        let (old, _) = sent_file("news.blt", "Yesterday's news. ", 100);
+        let (new, text) = sent_file("news.blt", "Today's news, of course. ", 100);
+        let mut files = Files::default();
+        send(&mut files, &old, &[3]);
+        send(&mut files, &new, &[4]);
+        assert_eq!(files.waiting().count(), 1);
+        send(&mut files, &new, &[6]);
+        assert!(files.waiting().next().is_none());
+        assert_eq!(files.done.len(), 1);
+        assert_eq!(files.done[0].text().unwrap(), text);
+    }
+
+    #[test]
+    fn a_sending_that_breaks_off_is_over() {
+        let (a, _) = sent_file("a.blt", "The first bulletin of the two. ", 100);
+        let mut files = Files::default();
+        send(&mut files, &a[..5], &[]);
+        assert_eq!(state(files.arriving()), [("a.blt", 5, a.len())]);
+        let line = received(NB_AIR);
+        let changed: Vec<bool> = (0..20).map(|_| files.push(&line)).collect();
+        assert_eq!(changed.iter().filter(|&&c| c).count(), 1);
+        assert!(files.arriving().is_none());
+        assert_eq!(state(files.waiting()), [("a.blt", 5, a.len())]);
     }
 
     #[test]
