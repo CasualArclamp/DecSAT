@@ -140,8 +140,10 @@ pub struct HsView {
     /// The latest DX-cluster spots and CW-skimmer lines, oldest first.
     pub spots: Vec<String>,
     pub skimmer: Vec<String>,
-    /// The file now arriving, and the files received whole.
+    /// The file now arriving, the ones with frames missed that wait to be
+    /// sent again (latest first), and the files received whole.
     pub arriving: Option<HsFile>,
+    pub waiting: Vec<HsFile>,
     pub files: Vec<HsFile>,
     pub message: String,
 }
@@ -1002,12 +1004,13 @@ impl HsRx {
                 Content::CwSkimmer(t) if !v.skimmer.contains(&t) => {
                     keep(&mut v.skimmer, t, TEXT_LINES);
                 }
-                Content::FileStart { .. } | Content::FileData => {
-                    self.files.push(f);
-                    v.arriving = self.files.arriving().cloned();
-                    v.files.clone_from(&self.files.done);
-                }
                 _ => {}
+            }
+            // Every frame: the ones between a file's say when it is over.
+            if self.files.push(f) {
+                v.arriving = self.files.arriving().cloned();
+                v.waiting = self.files.waiting().cloned().collect();
+                v.files.clone_from(&self.files.done);
             }
         }
     }
