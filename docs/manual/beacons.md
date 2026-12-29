@@ -239,6 +239,9 @@ rows. The card shows these values:
   plan gives.
 - The telecommand counters and the event register.
 
+The inclination is relative to the equator of the current date. The
+directions of the Sun and of the star trackers are J2000 coordinates.
+
 The values start when page 2 arrives, after a maximum of 28 seconds. To
 read a recording again, use this command:
 

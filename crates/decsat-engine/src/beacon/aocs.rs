@@ -22,7 +22,7 @@
 //! | 0       | 170–181        | the Sun's direction in J2000               |
 //! | 2       | 146–149        | semi-major axis, m                         |
 //! | 2       | 150–157        | eccentricity vector (x, y)                 |
-//! | 2       | 158–165        | inclination vector (x, y), radians         |
+//! | 2       | 158–165        | inclination vector (x, y) in J2000, rad    |
 //! | 2       | 166–169        | longitude, radians                         |
 //! | 2       | 170–173        | the Earth's angle (sidereal time), radians |
 //! | 2       | 210–221        | planned Δv east, north, radial, m/s        |
@@ -36,6 +36,15 @@
 //!
 //! Floats are MIL-STD-1750A of 32 bits, but for the IEEE doubles marked
 //! f64. The body frame is x east, y south, z to the Earth.
+//!
+//! Two reference frames meet here. The Sun, the quaternions and the
+//! inclination vector are in J2000, but the Earth's angle on page 2 counts
+//! from the equinox of the date. The precession between them was 0.34° in
+//! right ascension and 0.15° in tilt in 2026, so [`precession`] comes
+//! between. The script compares them as they are. A recording of
+//! 2026-10-15 shows which is which: the Sun is where J2000 has it, the
+//! Earth's angle is the sidereal time of the date, and the inclination
+//! vector is 0.158° long, of which 0.149° is the tilt of the equator.
 //!
 //! The words the script leaves without a name (bytes 92–99, 104–115 on
 //! pages 1, 5, …, 346, 382, 390, 398, 386–413 on page 0, 462–467, 472) are
@@ -65,6 +74,14 @@ const STAR_RECORDS: [usize; 15] = [
 /// The Earth's gravitational parameter, km³/s², and its turn, rad/s (WGS 84).
 const MU: f64 = 398_600.441_8;
 const EARTH_RATE: f64 = 7.292_115e-5;
+/// Unix time at the on-board clock's zero: 2017-06-01, the day of the
+/// launch. From a recording in which the clock read 295 767 000 at
+/// 2026-10-15 08:54:26 UTC. It only dates the precession, 0.014° a year, so a
+/// minute's error is nothing.
+const CLOCK_ZERO: f64 = 1_496_287_466.0;
+/// Unix time of J2000 (2000-01-01 12:00), and a Julian century, s.
+const J2000: f64 = 946_728_000.0;
+const CENTURY: f64 = 36_525.0 * 86_400.0;
 /// How far from 1 a unit vector's or quaternion's length may be.
 const NORM_SLACK: f64 = 0.01;
 
@@ -75,22 +92,30 @@ pub struct Orbit {
     pub clock: u32,
     pub a_km: f64,
     pub ecc: [f64; 2],
-    /// The inclination vector, radians.
+    /// The inclination vector in J2000, radians.
     pub incl: [f64; 2],
     pub lon_rad: f64,
     pub earth_rad: f64,
 }
 
 impl Orbit {
-    /// The satellite's right ascension, radians.
+    /// The satellite's right ascension from the equinox of the date,
+    /// radians.
     fn ra(&self) -> f64 {
         self.lon_rad + self.earth_rad
     }
 
-    /// Its direction from the Earth's centre in J2000.
-    fn radial(&self) -> [f64; 3] {
+    /// The orbit's normal in J2000.
+    fn pole(&self) -> [f64; 3] {
+        normal([self.incl[1], -self.incl[0], 1.0])
+    }
+
+    /// The satellite's direction from the Earth's centre, in the frame of
+    /// the date: at its right ascension, and in the plane whose normal
+    /// there is `pole`.
+    fn radial(&self, pole: [f64; 3]) -> [f64; 3] {
         let (s, c) = self.ra().sin_cos();
-        normal([c, s, self.incl[0] * s - self.incl[1] * c])
+        normal([c, s, -(pole[0] * c + pole[1] * s) / pole[2]])
     }
 }
 
@@ -145,6 +170,8 @@ pub struct Aocs {
     /// The on-board clock, seconds.
     pub clock: u32,
     pub orbit: Orbit,
+    /// The orbit's inclination to the equator of the date, degrees.
+    pub incl_deg: f64,
     /// The body's turn from its nominal attitude (x along the velocity, y
     /// south, z to the Earth), degrees about each of those axes.
     pub off_deg: Option<[f64; 3]>,
@@ -224,6 +251,27 @@ fn normal(v: [f64; 3]) -> [f64; 3] {
 
 fn column(m: &Mat, c: usize) -> [f64; 3] {
     [m[0][c], m[1][c], m[2][c]]
+}
+
+fn apply(m: &Mat, v: [f64; 3]) -> [f64; 3] {
+    m.map(|row| dot(row, v))
+}
+
+/// Precession: the matrix that takes a J2000 direction to the mean equator
+/// and equinox of the date, `clock` seconds on the satellite's clock.
+/// IAU 1976 angles (Lieske et al., A&A 58, 1977). Nutation, below 0.006°,
+/// is left out.
+fn precession(clock: u32) -> Mat {
+    let t = (CLOCK_ZERO + f64::from(clock) - J2000) / CENTURY;
+    let angle = |a: f64, b: f64| ((a + b * t) * t / 3600.0).to_radians().sin_cos();
+    let (s1, c1) = angle(2306.2181, 0.30188); // ζ
+    let (s2, c2) = angle(2306.2181, 1.09468); // z
+    let (st, ct) = angle(2004.3109, -0.42665); // θ
+    [
+        [c1 * ct * c2 - s1 * s2, -s1 * ct * c2 - c1 * s2, -st * c2],
+        [c1 * ct * s2 + s1 * c2, -s1 * ct * s2 + c1 * c2, -st * s2],
+        [c1 * st, -s1 * st, ct],
+    ]
 }
 
 /// The rotation matrix of unit quaternion w x y z: its columns are the
@@ -432,21 +480,22 @@ impl AocsRx {
             ..orbit
         };
         let now = at(clock);
+        // Everything is compared in the frame of the date.
+        let date = precession(orbit.clock);
+        let pole = apply(&date, orbit.pole());
         let body = self.body.map(|(q, _)| matrix(q));
         let off_deg = self.body.map(|(q, when)| {
             // The nominal attitude when the quaternion came: the satellite
             // turns with the Earth, 0.06° in half a cycle of pages.
             let b = matrix(q);
-            let r = at(when).radial();
+            let r = at(when).radial(pole);
             let z = r.map(|a| -a);
-            // East along the orbit: the orbit normal (the pole, near
-            // enough tilted by the inclination) cross the radius.
-            let pole = normal([orbit.incl[1], -orbit.incl[0], 1.0]);
+            // East along the orbit: the orbit normal cross the radius.
             let x = normal(cross(pole, r));
             let nom = [x, cross(z, x), z];
             // nominalᵀ · body: for a small turn its antisymmetric part is
             // the rotation vector.
-            let el = |i: usize, j: usize| dot(nom[i], column(&b, j));
+            let el = |i: usize, j: usize| dot(nom[i], apply(&date, column(&b, j)));
             [
                 0.5 * (el(2, 1) - el(1, 2)),
                 0.5 * (el(0, 2) - el(2, 0)),
@@ -455,6 +504,10 @@ impl AocsRx {
             .map(|a: f64| a.clamp(-1.0, 1.0).asin().to_degrees())
         });
         let sun_radec = self.sun.map(radec);
+        let solar_hours = self.sun.map(|s| {
+            let (ra, _) = radec(apply(&date, s));
+            (12.0 + (now.ra().to_degrees() - ra) / 15.0).rem_euclid(24.0)
+        });
         let bore = self.heads.map(|q| q.map(|q| column(&matrix(q), 2)));
         let tracker = |k: usize| {
             bore[k].map(|v| {
@@ -469,12 +522,12 @@ impl AocsRx {
         Some(Aocs {
             clock,
             orbit,
+            incl_deg: pole[0].hypot(pole[1]).atan2(pole[2]).to_degrees(),
             off_deg,
             error_arcsec: self.error.map(|e| e.map(|a| a.to_degrees() * 3600.0)),
             pitch_deg_h: self.pitch.map(|r| r.to_degrees() * 3600.0),
             sun_radec,
-            solar_hours: sun_radec
-                .map(|(ra, _)| (12.0 + (now.ra().to_degrees() - ra) / 15.0).rem_euclid(24.0)),
+            solar_hours,
             sun_azimuth_deg: self.sun.zip(body).map(|(s, b)| {
                 let (x, z) = (dot(column(&b, 0), s), dot(column(&b, 2), s));
                 x.atan2(z).to_degrees().rem_euclid(360.0)
@@ -561,7 +614,7 @@ impl Aocs {
                 format!(
                     "{:.4}°E · orbit inclined {:.4}°",
                     o.lon_rad.to_degrees().rem_euclid(360.0),
-                    o.incl[0].hypot(o.incl[1]).to_degrees(),
+                    self.incl_deg,
                 ),
             ),
             (
@@ -696,6 +749,10 @@ pub fn example_data(n: u32) -> Vec<u8> {
     put(&mut f, 20, &40u16.to_be_bytes());
     let lon = 172f64.to_radians();
     let earth = 1.0 + EARTH_RATE * f64::from(n);
+    // Directions are made in the frame of the date and sent in J2000: the
+    // precession's inverse is its transpose.
+    let date = precession(clock);
+    let to_j2000: Mat = std::array::from_fn(|k| column(&date, k));
     if page.is_multiple_of(4) {
         floats(&mut f, 80, &[1e-5, -2e-5, 3e-5]);
     }
@@ -705,13 +762,15 @@ pub fn example_data(n: u32) -> Vec<u8> {
         put(&mut f, 132, &299_999_000u32.to_be_bytes());
     }
     match page {
-        // The Sun on the equator at right ascension 0.
-        0 => floats(&mut f, 170, &[1.0, 0.0, 0.0]),
+        // The Sun at the equinox of the date.
+        0 => floats(&mut f, 170, &apply(&to_j2000, [1.0, 0.0, 0.0])),
         2 => {
+            // An orbit inclined by 5e-4 rad to the equator of the date.
+            let [px, py, pz] = apply(&to_j2000, normal([4e-4, -3e-4, 1.0]));
             floats(
                 &mut f,
                 146,
-                &[42_165_000.0, 1e-4, 2e-4, 3e-4, 4e-4, lon, earth],
+                &[42_165_000.0, 1e-4, 2e-4, -py / pz, px / pz, lon, earth],
             );
             floats(&mut f, 210, &[0.01, -0.5, 0.0, 0.0, 600.0]);
         }
@@ -722,7 +781,8 @@ pub fn example_data(n: u32) -> Vec<u8> {
             let ra = lon + earth;
             let (s, c) = ra.sin_cos();
             let m = [[-s, 0.0, -c], [c, 0.0, -s], [0.0, -1.0, 0.0]];
-            let q = from_matrix(&m);
+            let axes: Mat = std::array::from_fn(|k| apply(&to_j2000, column(&m, k)));
+            let q = from_matrix(&std::array::from_fn(|k| column(&axes, k)));
             for at in [150, 222] {
                 for (k, v) in q.iter().enumerate() {
                     put(&mut f, at + 8 * k, &v.to_be_bytes());
@@ -800,6 +860,7 @@ mod tests {
         let off = v.off_deg.expect("attitude");
         assert!(off[1].abs() < 1e-4, "{off:?}");
         assert!((off[0].hypot(off[2]) - 0.0286).abs() < 1e-3, "{off:?}");
+        assert!((v.incl_deg - 0.028_65).abs() < 1e-4, "{}", v.incl_deg);
         // The same some pages later: read against its own time.
         for n in 28..39 {
             rx.push(&frame(n));
@@ -814,7 +875,7 @@ mod tests {
         let h = v.solar_hours.expect("solar time");
         assert!((h - 3.288).abs() < 0.01, "{h}");
         // The Sun's azimuth from the Earth line towards the east: with the
-        // Sun on J2000's x axis, atan2(−sin ra, −cos ra).
+        // Sun at the equinox of the date, atan2(−sin ra, −cos ra).
         let ra = 229.296 + 26.0 * EARTH_RATE.to_degrees();
         let az = v.sun_azimuth_deg.expect("azimuth");
         let want = (180.0 + ra).rem_euclid(360.0);
@@ -827,6 +888,63 @@ mod tests {
         assert_eq!(v.event.expect("event").clock, 299_999_000);
         assert!(!v.burning && v.burn.is_none());
         assert!(v.lines()[0].1.starts_with("172.0000°E"), "{:?}", v.lines());
+    }
+
+    /// The words of a recording of the satellite, 2026-10-15 08:54 UTC:
+    /// made by no code of ours, so it tells whether the reference frames
+    /// are right, which [`example_data`] cannot.
+    #[test]
+    fn a_real_recording_agrees_with_astronomy() {
+        let clock = 295_767_000;
+        let sun = [-0.929_437_76, -0.338_542_82, -0.146_746_22];
+        let rx = AocsRx {
+            clock: Some(clock),
+            orbit: Some(Orbit {
+                clock,
+                a_km: 42_166.08,
+                ecc: [-1.07e-8, 1.713e-5],
+                incl: [-0.000_531_940_95, 0.002_710_547_76],
+                lon_rad: 3.001_881_12,
+                earth_rad: 2.750_544_55,
+            }),
+            sun: unit(sun),
+            body: unit([
+                0.615_226_592_723_951_5,
+                -0.614_436_808_907_340_6,
+                -0.348_496_607_901_934_2,
+                0.350_019_659_084_867_4,
+            ])
+            .map(|q| (q, clock + 10)),
+            ..AocsRx::default()
+        };
+        let v = rx.view().expect("view");
+        // The Sun by the Astronomical Almanac's short formula, which is
+        // good to 0.01° and gives the frame of the date.
+        let d = (CLOCK_ZERO + f64::from(clock) - J2000) / 86_400.0;
+        let g = (357.528 + 0.985_600_3 * d).to_radians();
+        let l =
+            (280.460 + 0.985_647_4 * d + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()).to_radians();
+        let e = (23.439 - 4e-7 * d).to_radians();
+        let want = [l.cos(), e.cos() * l.sin(), e.sin() * l.sin()];
+        let off = |a, b| dot(a, b).clamp(-1.0, 1.0).acos().to_degrees();
+        let sun = normal(sun);
+        assert!(off(apply(&precession(clock), sun), want) < 0.02);
+        assert!(off(sun, want) > 0.3, "J2000, not the date's frame");
+        // The Earth's angle is the sidereal time of the date.
+        let gmst = (280.460_618_37 + 360.985_647_366_29 * d).rem_euclid(360.0);
+        assert!(
+            (v.orbit.earth_rad.to_degrees() - gmst).abs() < 0.15,
+            "{gmst}"
+        );
+        // A satellite kept on station, on its nominal attitude.
+        assert!((v.incl_deg - 0.031).abs() < 0.001, "{}", v.incl_deg);
+        let a = v.off_deg.expect("attitude");
+        assert!(a.iter().all(|a| a.abs() < 0.1), "{a:?}");
+        // 20:37: UTC, 172° of longitude and the equation of time (14 min).
+        let h = v.solar_hours.expect("solar time");
+        let utc = (d + 0.5).fract() * 24.0;
+        let want = (utc + 171.995 / 15.0 + 14.1 / 60.0).rem_euclid(24.0);
+        assert!((h - want).abs() < 0.02, "{h} {want}");
     }
 
     #[test]
@@ -858,7 +976,8 @@ mod tests {
         assert!((c.da_m - 274.0).abs() < 4.0, "{c:?}");
         // 0.5 m/s of 3074.6 is 0.00932°.
         assert!((c.di_plan_deg - 0.009_32).abs() < 1e-5, "{c:?}");
-        assert_eq!(c.di_deg, 0.0);
+        // The orbit's plane stays, but for the 1750A floats' last bit.
+        assert!(c.di_deg < 1e-6, "{c:?}");
     }
 
     #[test]
