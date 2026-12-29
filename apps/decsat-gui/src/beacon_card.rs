@@ -5,6 +5,7 @@
 //! in hex, and CCSDS transfer frames when that is what the frames are.
 
 use decsat_engine::VfoId;
+use decsat_engine::beacon::aocs::Star;
 use decsat_engine::beacon::words::WordType;
 use decsat_engine::beacon::{BeaconLog, BeaconView, Riding};
 use eframe::egui::{
@@ -412,6 +413,86 @@ fn charts(ui: &mut Ui, b: &BeaconView, rf_center: f64, id: VfoId) {
     }
 }
 
+/// The star tracker's picture: pixels a side, and the direction cosine at
+/// its edge (10.7°, which holds every star seen; the script draws the same,
+/// and the satellite does not send the size of the view).
+const STAR_PIXELS: usize = 64;
+const STAR_EDGE: f32 = 0.185;
+
+/// The stars as a camera on the tracker would have them: x to the right and
+/// y down, for one that looks along z. A star is a spot of a pixel or two,
+/// all of one brightness, for none is sent. The faint grain is for looks
+/// and stays the same from picture to picture.
+fn star_picture(stars: &[Star]) -> ColorImage {
+    let n = STAR_PIXELS;
+    let mut seed = 7u32;
+    let mut grey: Vec<f32> = (0..n * n)
+        .map(|_| {
+            // A linear congruential generator; its top bits are the good ones.
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            8.0 + (seed >> 24) as f32 / 14.0
+        })
+        .collect();
+    let place = |v: f32| (v / STAR_EDGE + 1.0) * 0.5 * n as f32;
+    for s in stars {
+        let (x, y) = (place(s.x), place(s.y));
+        for (k, g) in grey.iter_mut().enumerate() {
+            let (dx, dy) = ((k % n) as f32 + 0.5 - x, (k / n) as f32 + 0.5 - y);
+            *g = g.max(255.0 * (-(dx * dx + dy * dy) / 1.3).exp());
+        }
+    }
+    let rgba: Vec<u8> = grey
+        .iter()
+        .flat_map(|&g| [g as u8, g as u8, g as u8, 255])
+        .collect();
+    ColorImage::from_rgba_unmultiplied([n, n], &rgba)
+}
+
+/// The small picture of what a star tracker sees, made again when the stars
+/// move.
+fn star_view(ui: &mut Ui, stars: &[Star], id: (&str, VfoId, usize)) {
+    let key = egui::Id::new(id);
+    let cached: Option<(Vec<Star>, TextureHandle)> = ui.data(|d| d.get_temp(key));
+    let tex = match cached {
+        Some((was, tex)) if was == stars => tex,
+        _ => {
+            let tex = ui.ctx().load_texture(
+                format!("{id:?}"),
+                star_picture(stars),
+                TextureOptions::NEAREST,
+            );
+            ui.data_mut(|d| d.insert_temp(key, (stars.to_vec(), tex.clone())));
+            tex
+        }
+    };
+    // A picture pixel is a whole number of the screen's, on its grid, so
+    // the spots stay square and even.
+    let ppp = ui.ctx().pixels_per_point();
+    let side = STAR_PIXELS as f32 * ppp.round().max(1.0) / ppp;
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let rect = Rect::from_min_size(pos2(snap(rect.left()), snap(rect.top())), rect.size());
+    ui.painter().image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0 / ppp, Color32::from_gray(80)),
+        egui::StrokeKind::Outside,
+    );
+    let numbers: Vec<String> = stars.iter().map(|s| s.number.to_string()).collect();
+    resp.on_hover_text(format!(
+        "The stars this tracker follows, drawn at the places the satellite sends (pages 13 \
+         and 27); it sends no camera picture and no brightness. The square is about 21° \
+         wide.\nStar numbers: {}",
+        numbers.join(", ")
+    ));
+}
+
 /// Eutelsat 172B's attitude and orbit words.
 fn aocs_rows(ui: &mut Ui, a: &decsat_engine::beacon::aocs::Aocs, id: VfoId) {
     ui.add_space(4.0);
@@ -428,6 +509,23 @@ fn aocs_rows(ui: &mut Ui, a: &decsat_engine::beacon::aocs::Aocs, id: VfoId) {
         .num_columns(2)
         .show(ui, |ui| {
             for (label, text) in a.lines() {
+                let head = match label {
+                    "Star tracker A" => Some(0),
+                    "Star tracker B" => Some(1),
+                    _ => None,
+                };
+                let stars = head
+                    .and_then(|k| Some((k, a.trackers[k].as_ref()?)))
+                    .and_then(|(k, t)| Some((k, t.stars.as_ref()?)));
+                if let Some((k, stars)) = stars {
+                    star_view(ui, stars, ("star_view", id, k));
+                    ui.vertical(|ui| {
+                        ui.label(label);
+                        ui.colored_label(GOOD, text);
+                    });
+                    ui.end_row();
+                    continue;
+                }
                 ui.label(label);
                 let burning = label == "Burn" && a.burning;
                 ui.colored_label(if burning { WAIT } else { GOOD }, text);
@@ -1097,6 +1195,17 @@ impl ToneDriver {
 #[cfg(test)]
 mod word_tests {
     use super::*;
+
+    #[test]
+    fn a_star_is_drawn_where_it_is_seen() {
+        let star = |x, y| Star { number: 1, x, y };
+        // Right of the middle and above it; one outside the view.
+        let img = star_picture(&[star(0.0925, -0.0925), star(0.5, 0.5)]);
+        let at = |x: usize, y: usize| img.pixels[y * STAR_PIXELS + x].r();
+        assert!(at(48, 16) > 150 && at(47, 15) > 150, "{}", at(48, 16));
+        let lit = img.pixels.iter().filter(|p| p.r() > 60).count();
+        assert!((4..=12).contains(&lit), "{lit} pixels lit");
+    }
 
     #[test]
     fn pins_from_before_the_float_types_still_read() {
