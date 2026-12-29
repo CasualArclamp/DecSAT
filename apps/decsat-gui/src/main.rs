@@ -24,6 +24,7 @@ mod freq_display;
 mod freqplan;
 mod hs_card;
 mod lnb;
+mod narrow_card;
 mod orbit;
 mod p3_card;
 mod player;

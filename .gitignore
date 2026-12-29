@@ -20,3 +20,10 @@
 /target_bgan*
 # Notes for Claude Code sessions: local only
 CLAUDE.md
+
+# ETSI tables
+/ts_1027440201*
+
+# work in progress patches
+*.patch
+

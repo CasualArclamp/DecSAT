@@ -1295,6 +1295,12 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
         crate::bgan_card::show(ui, b, v.id);
     }
 
+    if v.settings.decoder == DecoderKind::BganNarrow
+        && let Some(b) = &st.bgan_narrow
+    {
+        crate::narrow_card::show(ui, b, v.id);
+    }
+    
     if v.settings.decoder == DecoderKind::Is19Outbound
         && let Some(o) = &st.is19
     {
@@ -6197,6 +6203,7 @@ fn mode_title(decoder: DecoderKind) -> &'static str {
         DecoderKind::HsBeacon => "QO-100 multimedia",
         DecoderKind::BarkerTdm => "Barker-11 TDM",
         DecoderKind::Bgan => "Inmarsat BGAN",
+        DecoderKind::BganNarrow => "Inmarsat BGAN (narrow)",
         DecoderKind::Aero => "Inmarsat Aero",
         DecoderKind::Gmr2 => "Inmarsat GMR-2+",
         DecoderKind::Stdc => "Inmarsat-C",

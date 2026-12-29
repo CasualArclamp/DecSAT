@@ -942,6 +942,7 @@ fn vfo_status(w: VfoWire, ts: Option<TsView>, v: &LocalVfo) -> VfoStatus {
         hs: views.hs,
         barker: views.barker,
         bgan: views.bgan,
+        bgan_narrow: views.bgan_narrow,
         aero: views.aero,
         gmr2: views.gmr2,
         stdc: views.stdc,

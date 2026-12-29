@@ -231,6 +231,7 @@ pub fn vfo_width(kind: DecoderKind, bw: f64, symbol_rate: Option<f64>) -> f64 {
     match kind {
         DecoderKind::Bgan => bw.max(decsat_engine::bgan::spec::BGAN_VFO_BW),
         // Its own width: a wider VFO takes in the channels 5 kHz either side.
+        DecoderKind::BganNarrow => bw.max(decsat_engine::bgan::f80t1q::F80T1Q_VFO_BW),
         DecoderKind::Aero => decsat_engine::aero::vfo_width(symbol_rate),
         _ => bw,
     }
@@ -243,6 +244,7 @@ fn decoded(kind: DecoderKind, s: &VfoSettings, st: &VfoStatus) -> bool {
     match kind {
         DecoderKind::Dvbs2Ip | DecoderKind::Ns4 => st.fec.as_ref().is_some_and(|f| f.ok > 0),
         DecoderKind::Bgan => st.bgan.as_ref().is_some_and(|b| b.rx.blocks_ok > 0),
+        DecoderKind::BganNarrow => st.bgan_narrow.as_ref().is_some_and(|b| b.blocks_ok > 0),
         DecoderKind::Aero => st.aero.as_ref().is_some_and(|a| a.crc_good > 0),
         _ => Caps::of(s, st).model.is_some(),
     }
@@ -705,7 +707,7 @@ fn result(
             .filter(|r| {
                 matches!(
                     r.0,
-                    DecoderKind::Dvbs2Ip | DecoderKind::Bgan | DecoderKind::Aero
+                    DecoderKind::Dvbs2Ip | DecoderKind::Bgan | DecoderKind::BganNarrow | DecoderKind::Aero
                 ) && outcome == Outcome::Decoded
             })
             .map(|r| r.0)),

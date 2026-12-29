@@ -1,6 +1,7 @@
 // made by CasualArclamp
 //! BGAN forward-link receiver: a Rust port of DecBGAN (Python, same author),
 //! written against ETSI TS 102 744. See `docs/BGAN.md`.
+pub mod bctpdu_per;
 pub mod fec;
 pub mod frame;
 pub mod frontend;
