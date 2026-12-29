@@ -155,13 +155,26 @@ pub struct Event {
     pub clock: u32,
 }
 
+/// A star in a tracker's view.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Star {
+    /// Its number, as sent: one in the tracker's own catalogue, it seems.
+    pub number: u16,
+    /// Its direction cosines along the tracker's x and y axes. In the
+    /// recording of 2026-10-15 these, turned by the tracker's quaternion,
+    /// land on real stars to 0.01° (β Centauri, α Pictoris and others).
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A star tracker: where it looks (right ascension and declination,
 /// degrees) and the stars it follows.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Tracker {
     pub ra_deg: f64,
     pub dec_deg: f64,
-    pub stars: Option<u8>,
+    /// None until their page has come.
+    pub stars: Option<Vec<Star>>,
 }
 
 /// What the words say, from the latest pages.
@@ -219,7 +232,7 @@ pub struct AocsRx {
     /// The body quaternion, and the clock when it came.
     body: Option<([f64; 4], u32)>,
     heads: [Option<[f64; 4]>; 2],
-    stars: [Option<u8>; 2],
+    stars: [Option<Vec<Star>>; 2],
     pitch: Option<f64>,
     azimuth: Option<f64>,
     burn_state: Option<u16>,
@@ -363,7 +376,7 @@ impl AocsRx {
                 self.heads[1] = quaternion(f, 262).or(self.heads[1]);
             }
             13 | 27 => {
-                self.stars = star_counts(f).map(Some);
+                self.stars = stars(f).map(Some);
                 if page == 13 {
                     let [rate] = floats::<1>(f, 332);
                     self.pitch = (rate.abs() < 0.01).then_some(rate);
@@ -515,7 +528,7 @@ impl AocsRx {
                 Tracker {
                     ra_deg,
                     dec_deg,
-                    stars: self.stars[k],
+                    stars: self.stars[k].clone(),
                 }
             })
         };
@@ -581,27 +594,28 @@ impl BurnRun {
     }
 }
 
-/// The stars each tracker follows: a record's top two bits name the head
+/// The stars each tracker follows, from the 15 records: a record's top two bits name the head
 /// (01: A, 10: B), and its two floats are the star's place in the head's
 /// view, as direction cosines.
-fn star_counts(f: &[u8]) -> [u8; 2] {
-    let mut n = [0; 2];
+fn stars(f: &[u8]) -> [Vec<Star>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
     for at in STAR_RECORDS {
         let head = match f[at] >> 6 {
             1 => 0,
             2 => 1,
             _ => continue,
         };
-        let cosine = |at| {
-            WordType::Float32
-                .read(f, at, false)
-                .is_some_and(|v| v.abs() <= 1.0)
-        };
-        if cosine(at + 4) && cosine(at + 8) {
-            n[head] += 1;
+        let [x, y] = [at + 4, at + 8].map(|at| f32::from_bits(be32(f, at)));
+        // A NaN fails the comparison too.
+        if x.hypot(y) <= 1.0 {
+            out[head].push(Star {
+                number: be16(f, at + 2),
+                x,
+                y,
+            });
         }
     }
-    n
+    out
 }
 
 impl Aocs {
@@ -673,7 +687,7 @@ impl Aocs {
         {
             if let Some(t) = t {
                 let mut s = format!("RA {:.2}° dec {:+.2}°", t.ra_deg, t.dec_deg);
-                if let Some(n) = t.stars {
+                if let Some(n) = t.stars.as_ref().map(Vec::len) {
                     s += &format!(" · {n} star{}", if n == 1 { "" } else { "s" });
                 }
                 out.push((label, s));
@@ -799,7 +813,8 @@ pub fn example_data(n: u32) -> Vec<u8> {
         13 | 27 => {
             for (k, at) in STAR_RECORDS.into_iter().take(5).enumerate() {
                 f[at] = if k < 3 { 0x41 } else { 0x82 };
-                put(&mut f, at + 4, &0.05f32.to_be_bytes());
+                put(&mut f, at + 2, &(100 + k as u16).to_be_bytes());
+                put(&mut f, at + 4, &(0.05 * k as f32 - 0.1).to_be_bytes());
                 put(&mut f, at + 8, &(-0.1f32).to_be_bytes());
             }
             floats(&mut f, 332, &[-EARTH_RATE]);
@@ -881,8 +896,11 @@ mod tests {
         let want = (180.0 + ra).rem_euclid(360.0);
         let err = (az - want + 180.0).rem_euclid(360.0) - 180.0;
         assert!(err.abs() < 0.01, "{az} {want}");
-        let [a, b] = v.trackers.map(|t| t.expect("tracker"));
-        assert_eq!((a.stars, b.stars), (Some(3), Some(2)));
+        let [a, b] = v.trackers.clone().map(|t| t.expect("tracker"));
+        let (a, b) = (a.stars.expect("stars"), b.stars.expect("stars"));
+        assert_eq!((a.len(), b.len()), (3, 2));
+        let star = |number, x| Star { number, x, y: -0.1 };
+        assert_eq!((a[0], b[1]), (star(100, -0.1), star(104, 0.1)));
         assert!((v.tracker_angle_deg.expect("angle") - 90.0).abs() < 1e-6);
         assert_eq!(v.commands, [41, 40]);
         assert_eq!(v.event.expect("event").clock, 299_999_000);

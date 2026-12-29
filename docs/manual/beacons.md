@@ -233,7 +233,9 @@ rows. The card shows these values:
 - The longitude, the semi-major axis, the eccentricity and the inclination.
 - The attitude, the attitude error and the pitch rate.
 - The direction of the Sun, and the solar time at the satellite.
-- The direction of the two star trackers, and the number of their stars.
+- The direction of the two star trackers, and the number of their stars. A
+  small picture shows the stars that each tracker sees. DecSAT draws it from
+  the positions of the stars. The satellite sends no image and no brightness.
 - The planned burn, and the state of the thrusters.
 - The change of the orbit after a burn, adjacent to the change that the
   plan gives.
