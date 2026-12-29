@@ -39,10 +39,16 @@ pub fn reassemble(blocks: &[BlockOut]) -> Reasm {
             stream.extend_from_slice(&b.payload);
         }
     }
+    reassemble_stream(&stream)
+}
+
+/// As [`reassemble`], but over an already-concatenated payload byte stream
+/// (used by the streaming session).
+pub fn reassemble_stream(stream: &[u8]) -> Reasm {
     let mut pdus = Vec::new();
     let mut bulletins = Vec::new();
     let mut broadcast = 0;
-    for (off, ln) in bctpdu::find_pdus_default(&stream) {
+    for (off, ln) in bctpdu::find_pdus_default(stream) {
         let bytes = stream[off..off + ln].to_vec();
         let header = bytes[0];
         if header == 0xC9 {

@@ -7,6 +7,7 @@ pub mod frontend;
 pub mod f80t1q;
 pub mod f80t1q_fec;
 pub mod f80t1q_reasm;
+pub mod session_narrow;
 pub mod layers;
 pub mod rx;
 pub mod session;

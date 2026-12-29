@@ -42,6 +42,9 @@ pub const F80T1Q4B: NarrowBearer = NarrowBearer {
     block_syms: 640,
 };
 pub const ROLLOFF: f64 = 0.25;
+/// VFO bandwidth for this bearer: 33.6 kBd x (1 + rolloff) is ~42 kHz, with
+/// margin. Compare the wide bearer's `spec::BGAN_VFO_BW` of 240 kHz.
+pub const F80T1Q_VFO_BW: f64 = 60_000.0;
 
 /// The 40-bit unique words, MSB first (spec::unique_word_hex), as used by the
 /// QPSK bearer too: on the I=Q diagonal a bit is one of two antipodal points,

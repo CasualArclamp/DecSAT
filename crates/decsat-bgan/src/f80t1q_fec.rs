@@ -277,9 +277,12 @@ pub fn decode_frames(frames: &[Frame], level: &str) -> Result<Vec<BlockOut>, Tab
 /// coding first. `R` is spelled `RE` in the files but named `R` here.
 pub const Q_LEVELS: [&str; 9] = ["L8", "L7", "L6", "L5", "L4", "L3", "L2", "L1", "R"];
 
-type Loaded = (LevelTables, Vec<bool>, Vec<bool>);
+/// A loaded coding level: its tables and the present-position masks.
+pub type Loaded = (LevelTables, Vec<bool>, Vec<bool>);
 
-fn load_candidates(levels: &[&str]) -> Vec<Loaded> {
+/// Load the tables for a set of levels once, for reuse across many frames
+/// (e.g. a streaming session). Unknown/absent levels are skipped.
+pub fn load_candidates(levels: &[&str]) -> Vec<Loaded> {
     levels
         .iter()
         .filter_map(|l| load_level(l).ok())
@@ -304,7 +307,24 @@ pub fn decode_frames_auto(frames: &[Frame], candidates: &[&str]) -> Result<Vec<B
     // orientation: resolve once on the strongest level (first loaded).
     let (t0, pm0, qm0) = &loaded[0];
     let (rot, conj) = resolve_orientation(frames, t0, pm0, qm0);
+    Ok(decode_frames_loaded(frames, &loaded, rot, conj))
+}
 
+/// Resolve the constellation orientation from a sample of frames against the
+/// first loaded level. Exposed so a streaming session can resolve it once.
+pub fn resolve_orientation_for(frames: &[Frame], loaded: &[Loaded]) -> (u8, bool) {
+    let (t0, pm0, qm0) = &loaded[0];
+    resolve_orientation(frames, t0, pm0, qm0)
+}
+
+/// Decode frames with pre-loaded level tables and a known orientation. Block 0
+/// of each frame takes its UW level; blocks 1-3 are searched over `loaded`.
+pub fn decode_frames_loaded(
+    frames: &[Frame],
+    loaded: &[Loaded],
+    rot: u8,
+    conj: bool,
+) -> Vec<BlockOut> {
     let mut dec = TurboDecoder::new();
     let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut out = Vec::new();
@@ -343,7 +363,7 @@ pub fn decode_frames_auto(frames: &[Frame], candidates: &[&str]) -> Result<Vec<B
             out.push(best.unwrap());
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

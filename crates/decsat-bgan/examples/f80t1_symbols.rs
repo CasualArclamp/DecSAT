@@ -33,6 +33,16 @@ fn main() {
         })
         .collect();
 
+    if a.iter().any(|s| s == "--stream") {
+        // Drive the streaming receiver as a VFO would, in small chunks.
+        let mut sess = decsat_bgan::session_narrow::NarrowSession::new(fs);
+        for ch in iq.chunks(4096) {
+            sess.push(ch);
+        }
+        let v = sess.view();
+        println!("stream: {}", v.message);
+        return;
+    }
     let frames = f80t1q::decode_iq(&iq, fs);
     std::fs::create_dir_all(&out).ok();
 
