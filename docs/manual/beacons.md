@@ -74,8 +74,11 @@ frame** as a map:
 
 You can use the map as follows:
 
-- **Click a cell** to make a plot of that word against time. You can also
-  plot a 16-bit word, signed or unsigned.
+- **Click a cell** to make a plot of that word against time.
+- Select the type of the word in the list. The types are 8, 16 and 32 bits,
+  MIL-STD-1750A floats of 32 and 48 bits, and IEEE floats of 32 and 64
+  bits. Whole numbers can be signed or unsigned.
+- Hold the pointer on a cell to see its value in all the types.
 - You can plot that byte in **every minor frame**, with one line for each
   minor frame.
 - Push **Pin** to keep the plot on the card. DecSAT keeps the pins between
@@ -84,7 +87,8 @@ You can use the map as follows:
 The decoder automatically finds a check byte at the end of the frame and a
 spacecraft clock. The map and the plots do not include frames that fail
 the check. The card shows the latest frame in hex and identifies the sync
-word and the counter.
+word and the counter. Bytes that changed since the last frame of the same
+row are green.
 
 **CCSDS**
 
@@ -216,8 +220,34 @@ Results on the Eutelsat 172B beacon at 12 250.10 MHz:
 - No Reed–Solomon and no randomiser. The frames have a frame CRC.
 - Spacecraft 2DFh.
 
-Only the manufacturer of the spacecraft knows the function of the words.
-DecSAT does not guess it.
+**Attitude and orbit of Eutelsat 172B**
+
+DecSAT reads the attitude and orbit words in the frames of Eutelsat 172B.
+RobVK8FOES found the layout of these words. It is in
+[ccsds_decoding_tools](https://github.com/RobVK8FOES/ccsds_decoding_tools)
+(MIT licence). There is no public specification.
+
+Byte 7 of each frame is the page number, 0–27. The frame map thus has 28
+rows. The card shows these values:
+
+- The longitude, the semi-major axis, the eccentricity and the inclination.
+- The attitude, the attitude error and the pitch rate.
+- The direction of the Sun, and the solar time at the satellite.
+- The direction of the two star trackers, and the number of their stars.
+- The planned burn, and the state of the thrusters.
+- The change of the orbit after a burn, adjacent to the change that the
+  plan gives.
+- The telecommand counters and the event register.
+
+The values start when page 2 arrives, after a maximum of 28 seconds. To
+read a recording again, use this command:
+
+```bash
+cargo run --release -p decsat-engine --example beacon_172b -- FILE.bin
+```
+
+The layout has more words with no known function. DecSAT does not guess
+them. Use the frame map to plot them.
 
 **Identify**
 

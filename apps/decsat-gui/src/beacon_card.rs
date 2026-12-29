@@ -5,6 +5,7 @@
 //! in hex, and CCSDS transfer frames when that is what the frames are.
 
 use decsat_engine::VfoId;
+use decsat_engine::beacon::words::WordType;
 use decsat_engine::beacon::{BeaconLog, BeaconView, Riding};
 use eframe::egui::{
     self, Color32, ColorImage, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
@@ -18,12 +19,12 @@ const BAD: Color32 = Color32::from_rgb(230, 110, 110);
 const CHART_POINTS: usize = 1500;
 
 /// The word picked in the frame map: its row (minor frame), byte, and
-/// whether it is read as 16 bits with the next byte.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// how it is read (with the bytes after it, for the longer types).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Pick {
     row: usize,
     byte: usize,
-    wide: bool,
+    read: WordType,
     /// Every minor frame's sample of this byte, a line each.
     all: bool,
     /// Read as two's complement (a word that crosses zero stays one line).
@@ -65,6 +66,9 @@ pub fn show(ui: &mut Ui, b: &BeaconView, rf_center: f64, id: VfoId) {
     }
     if let Some(c) = &b.ccsds {
         ccsds_rows(ui, c, rf_center, id);
+    }
+    if let Some(a) = &b.aocs {
+        aocs_rows(ui, a, id);
     }
     if b.framing.is_some() {
         frame_map(ui, b, id);
@@ -408,6 +412,30 @@ fn charts(ui: &mut Ui, b: &BeaconView, rf_center: f64, id: VfoId) {
     }
 }
 
+/// Eutelsat 172B's attitude and orbit words.
+fn aocs_rows(ui: &mut Ui, a: &decsat_engine::beacon::aocs::Aocs, id: VfoId) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Attitude and orbit").strong())
+        .on_hover_text(
+            "Words in the transfer frames, in the layout Eutelsat 172B sends, worked out by \
+             RobVK8FOES (ccsds_decoding_tools); no public description exists. Attitude: the \
+             body's turn from x along the velocity, y south and z to the Earth. Attitude \
+             error: what the satellite reports itself. Sun azimuth: worked out from the Sun's \
+             direction and the attitude, beside the one sent. Burn: the thrusters' state, and \
+             the orbit's change against what the planned Δv gives.",
+        );
+    egui::Grid::new(("beacon_aocs", id))
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (label, text) in a.lines() {
+                ui.label(label);
+                let burning = label == "Burn" && a.burning;
+                ui.colored_label(if burning { WAIT } else { GOOD }, text);
+                ui.end_row();
+            }
+        });
+}
+
 fn ccsds_rows(ui: &mut Ui, c: &decsat_engine::beacon::CcsdsView, rf_center: f64, id: VfoId) {
     let s = &c.stats;
     ui.add_space(4.0);
@@ -591,15 +619,25 @@ fn frame_map(ui: &mut Ui, b: &BeaconView, id: VfoId) {
             .and_then(|s| s.get(c))
             .copied()
             .unwrap_or_default();
+        // The bytes from here on in each of the longer types.
+        let readings: Vec<String> = WordType::ALL
+            .iter()
+            .filter(|w| w.bytes() > 1)
+            .filter_map(|w| {
+                let v = w.read(&log.map[r], c, false)?;
+                Some(format!("{}: {}", w.name(), number(*w, v)))
+            })
+            .collect();
         let text = match v {
             Some(v) => format!(
                 "minor frame {r}, byte {c}: {v:02X}h = {v} = {v:08b}b\n{} · changed {ch}× · \
-                 range {:02X}–{:02X}h · largest step {} · bits changing {:08b}",
+                 range {:02X}–{:02X}h · largest step {} · bits changing {:08b}\nfrom here on · {}",
                 st.kind(ch).name(),
                 st.lo,
                 st.hi,
                 st.max_step,
-                st.bits
+                st.bits,
+                readings.join(" · ")
             ),
             None => format!("minor frame {r}, byte {c}: not seen yet"),
         };
@@ -608,7 +646,7 @@ fn frame_map(ui: &mut Ui, b: &BeaconView, id: VfoId) {
             pick = Some(Pick {
                 row: r,
                 byte: c,
-                wide: pick.is_some_and(|p| p.wide),
+                read: pick.map_or(WordType::Bits8, |p| p.read),
                 all: pick.is_some_and(|p| p.all),
                 signed: pick.is_some_and(|p| p.signed),
             });
@@ -620,7 +658,7 @@ fn frame_map(ui: &mut Ui, b: &BeaconView, id: VfoId) {
         let w = rect.width() / cols as f32;
         let x = rect.left() + p.byte as f32 * w;
         let y = rect.top() + p.row as f32 * cell_h;
-        let span = if p.wide { 2.0 } else { 1.0 };
+        let span = p.read.bytes().min(cols - p.byte) as f32;
         ui.painter().rect_stroke(
             Rect::from_min_size(pos2(x - 1.0, y - 1.0), vec2(w * span + 2.0, cell_h + 2.0)),
             0.0,
@@ -639,12 +677,20 @@ fn frame_map(ui: &mut Ui, b: &BeaconView, id: VfoId) {
 impl Pick {
     /// "Byte 200–201 (16 bits), every minor frame".
     fn title(&self) -> String {
-        let bytes = if self.wide {
-            format!("Byte {}–{} (16 bits)", self.byte, self.byte + 1)
-        } else {
-            format!("Byte {}", self.byte)
+        let bytes = match self.read.bytes() {
+            1 => format!("Byte {}", self.byte),
+            n => format!(
+                "Bytes {}–{} ({})",
+                self.byte,
+                self.byte + n - 1,
+                self.read.name()
+            ),
         };
-        let signed = if self.signed { ", signed" } else { "" };
+        let signed = if self.signed && self.read.is_whole() {
+            ", signed"
+        } else {
+            ""
+        };
         if self.all {
             format!("{bytes}{signed}, every minor frame")
         } else {
@@ -652,13 +698,18 @@ impl Pick {
         }
     }
 
-    /// As kept in the prefs: "200,1,*,1" (byte, 16 bits, every minor
-    /// frame, signed) or "43,0,7,0" (minor frame 7).
+    /// As kept in the prefs: "200,1,*,1" (byte, its type's place in
+    /// [`WordType::ALL`], every minor frame, signed) or "43,0,7,0" (minor
+    /// frame 7). Types 0 and 1 are 8 and 16 bits, as before there were
+    /// others.
     fn key(&self) -> String {
         format!(
             "{},{},{},{}",
             self.byte,
-            u8::from(self.wide),
+            WordType::ALL
+                .iter()
+                .position(|w| *w == self.read)
+                .unwrap_or(0),
             if self.all {
                 "*".to_string()
             } else {
@@ -671,11 +722,11 @@ impl Pick {
     fn parse(s: &str) -> Option<Pick> {
         let mut it = s.split(',');
         let byte = it.next()?.trim().parse().ok()?;
-        let wide = it.next()?.trim() == "1";
+        let read = it.next()?.trim().parse::<usize>().ok()?;
         let row = it.next()?.trim();
         Some(Pick {
             byte,
-            wide,
+            read: *WordType::ALL.get(read)?,
             all: row == "*",
             row: row.parse().unwrap_or(0),
             signed: it.next().is_some_and(|x| x.trim() == "1"),
@@ -684,15 +735,19 @@ impl Pick {
 
     /// The word in a frame's bytes.
     fn value(&self, bytes: &[u8]) -> Option<f64> {
-        let hi = *bytes.get(self.byte)?;
-        Some(match (self.wide, self.signed) {
-            (true, s) => {
-                let w = u16::from(hi) << 8 | u16::from(*bytes.get(self.byte + 1)?);
-                if s { f64::from(w as i16) } else { f64::from(w) }
-            }
-            (false, true) => f64::from(hi as i8),
-            (false, false) => f64::from(hi),
-        })
+        self.read.read(bytes, self.byte, self.signed)
+    }
+}
+
+/// A reading as text: whole numbers in full, floats to seven figures.
+fn number(read: WordType, v: f64) -> String {
+    if read.is_whole() || v == 0.0 {
+        format!("{v:.0}")
+    } else if (1e-3..1e7).contains(&v.abs()) {
+        let whole = v.abs().log10().floor() as i32 + 1;
+        format!("{v:.*}", (7 - whole).clamp(0, 9) as usize)
+    } else {
+        format!("{v:.6e}")
     }
 }
 
@@ -788,10 +843,20 @@ fn word_plot(ui: &mut Ui, b: &BeaconView, mut p: Pick, rows: usize, id: VfoId) {
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(p.title()).strong());
-        let mut changed = ui
-            .checkbox(&mut p.wide, "16 bits")
-            .on_hover_text("Read the byte and the next as one 16-bit word, most significant first")
-            .changed();
+        let was = p.read;
+        egui::ComboBox::from_id_salt(("beacon_word_type", id))
+            .selected_text(p.read.name())
+            .show_ui(ui, |ui| {
+                for w in WordType::ALL {
+                    ui.selectable_value(&mut p.read, w, w.name());
+                }
+            })
+            .response
+            .on_hover_text(
+                "How the byte and those after it are read, most significant first. 1750A: the \
+                 floating point of MIL-STD-1750A, which many flight computers use.",
+            );
+        let mut changed = p.read != was;
         if rows > 1 {
             changed |= ui
                 .checkbox(&mut p.all, "every minor frame")
@@ -802,29 +867,35 @@ fn word_plot(ui: &mut Ui, b: &BeaconView, mut p: Pick, rows: usize, id: VfoId) {
                 )
                 .changed();
         }
-        changed |= ui
-            .checkbox(&mut p.signed, "signed")
-            .on_hover_text(
-                "Read as two's complement: a word that crosses zero (FFh → 00h) stays one \
-                 line instead of jumping across the plot",
-            )
-            .changed();
+        if p.read.is_whole() {
+            changed |= ui
+                .checkbox(&mut p.signed, "signed")
+                .on_hover_text(
+                    "Read as two's complement: a word that crosses zero (FFh → 00h) stays one \
+                     line instead of jumping across the plot",
+                )
+                .changed();
+        }
         if changed {
             ui.data_mut(|d| d.insert_temp(pick_key, Some(p)));
         }
         if !p.all
             && let Some(last) = lines.first().and_then(|(_, pts)| pts.last())
         {
-            let v = last[1] as i64;
-            let raw = if p.wide { v & 0xFFFF } else { v & 0xFF };
-            ui.label(
-                RichText::new(if p.wide {
-                    format!("{raw:04X}h = {v}")
-                } else {
-                    format!("{raw:02X}h = {v} = {raw:08b}b")
-                })
-                .monospace(),
-            );
+            // The bytes themselves, from the map (the row's latest frame).
+            let raw: Vec<u8> = {
+                let log = b.log.lock().unwrap_or_else(|e| e.into_inner());
+                log.map
+                    .get(p.row)
+                    .and_then(|r| r.get(p.byte..p.byte + p.read.bytes()))
+                    .map_or(Vec::new(), <[u8]>::to_vec)
+            };
+            let hex: String = raw.iter().map(|b| format!("{b:02X}")).collect();
+            let mut text = format!("{hex}h = {}", number(p.read, last[1]));
+            if let [one] = raw[..] {
+                text += &format!(" = {one:08b}b");
+            }
+            ui.label(RichText::new(text).monospace());
         }
         let mut list = pins();
         if !list.contains(&p)
@@ -882,20 +953,29 @@ fn pinned_plots(ui: &mut Ui, b: &BeaconView, rows: usize, id: VfoId) {
     }
 }
 
-/// The latest good frame, 16 bytes a row: the sync word and the counter
-/// picked out.
+/// The latest good frame, 16 bytes a row: the sync word (or the transfer
+/// frame's header), the counter and the bytes that changed since the last
+/// frame of its place in the major frame picked out.
 fn latest_frame(ui: &mut Ui, b: &BeaconView, id: VfoId) {
-    let (bytes, index) = {
+    let (bytes, index, before) = {
         let log = b.log.lock().unwrap_or_else(|e| e.into_inner());
-        match log.frames.iter().rev().find(|f| f.good) {
-            Some(f) => (f.bytes.clone(), f.index),
-            None => return,
-        }
+        let mut good = log.frames.iter().rev().filter(|f| f.good);
+        let Some(f) = good.next() else {
+            return;
+        };
+        // Rust note: `find` goes on from where `next` left the iterator.
+        let before = good.find(|p| p.index == f.index && p.bytes.len() == f.bytes.len());
+        (f.bytes.clone(), f.index, before.map(|p| p.bytes.clone()))
     };
-    let sync = b
-        .framing
-        .as_ref()
-        .map_or(0, |f| usize::from(f.word_len) / 8);
+    // A transfer frame is logged without its marker: its primary header
+    // (6 bytes, CCSDS 132.0-B §4.1.2) is picked out instead.
+    let sync = if b.ccsds.is_some() {
+        6
+    } else {
+        b.framing
+            .as_ref()
+            .map_or(0, |f| usize::from(f.word_len) / 8)
+    };
     let counter = b.counter.map(|c| c.byte);
     egui::CollapsingHeader::new(match index {
         Some(i) => format!("Latest frame (minor frame {i}) · {} bytes", bytes.len()),
@@ -923,6 +1003,8 @@ fn latest_frame(ui: &mut Ui, b: &BeaconView, id: VfoId) {
                                 text.color(Color32::from_rgb(140, 185, 255))
                             } else if Some(i) == counter {
                                 text.color(WAIT)
+                            } else if before.as_ref().is_some_and(|b| b[i] != *v) {
+                                text.color(GOOD)
                             } else {
                                 text
                             };
@@ -1009,5 +1091,30 @@ impl ToneDriver {
         let reference = self.reference.map_or(level, |(_, r)| r);
         let pitch = 600.0 * 2f32.powf((level - reference) / 6.0);
         tone.set(Some(pitch.clamp(150.0, 4000.0)));
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    #[test]
+    fn pins_from_before_the_float_types_still_read() {
+        let p = Pick::parse("200,1,*,1").expect("16 bits");
+        assert_eq!((p.byte, p.read), (200, WordType::Bits16));
+        assert!(p.all && p.signed);
+        assert_eq!(p.key(), "200,1,*,1");
+        let p = Pick::parse("146,3,2,0").expect("1750A");
+        assert_eq!((p.read, p.row), (WordType::Float1750, 2));
+        assert_eq!(Pick::parse(&p.key()), Some(p));
+        assert_eq!(Pick::parse("146,99,2,0"), None);
+    }
+
+    #[test]
+    fn readings_as_text() {
+        assert_eq!(number(WordType::Bits32, 4_294_967_295.0), "4294967295");
+        assert_eq!(number(WordType::Float1750, 3.001_966), "3.001966");
+        assert_eq!(number(WordType::Float1750, -7.292e-5), "-7.292000e-5");
+        assert_eq!(number(WordType::Float64, 0.0), "0");
     }
 }

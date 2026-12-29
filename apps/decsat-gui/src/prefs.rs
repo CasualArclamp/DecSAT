@@ -357,7 +357,7 @@ pub fn set_beacon_limits(min_el: f64, max_az: f64) {
 }
 
 /// The beacon card's pinned word plots, as the card writes them
-/// ("200,1,*;43,0,7": byte, 16 bits or not, minor frame or every one).
+/// ("200,1,*,0;43,0,7,0": byte, type, minor frame or every one, signed).
 pub fn beacon_pins() -> String {
     read_all()
         .into_iter()
