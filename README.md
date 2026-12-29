@@ -171,6 +171,9 @@ projects and gives them the credit:
   how to detect it
 - [VK2SWL DVB-S/S2 Multicast Audio Receiver](https://github.com/VK2SWL/DVB-S-S2-Multicast-Audio-Receiver)
   — the idea for the multicast audio function
+- [ccsds_decoding_tools](https://github.com/RobVK8FOES/ccsds_decoding_tools)
+  (MIT, © 2026 RobVK8FOES) — the layout of Eutelsat 172B's attitude and
+  orbit telemetry, and the word types of the frame map
 - [DecAero](https://github.com/CasualArclamp/DecAero) — the Inmarsat Aero
   receiver
 
