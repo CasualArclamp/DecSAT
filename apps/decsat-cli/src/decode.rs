@@ -2781,4 +2781,35 @@ fn print_gmr2(v: &decsat_engine::gmr2::Gmr2View) {
     for l in &v.lines {
         println!("  [{:7.2} s] {:5} {}", l.seconds, l.title, l.text);
     }
+    if !v.blocks.is_empty() {
+        println!("  raw broadcast blocks ({} distinct, 23 octets each):", v.blocks.len());
+        for b in v.blocks.iter() {
+            let hex: String = b
+                .octets
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!("    [{:7.2} s] {:6} {hex}", b.seconds, b.name);
+        }
+    }
+    if !v.hms.is_empty() {
+        println!("  HM-sync symbols ({}):", v.hms.len());
+        for h in v.hms.iter() {
+            println!(
+                "    [{:7.2} s] A={:2} B={:2} (q {:.2})",
+                h.seconds, h.a, h.b, h.quality
+            );
+        }
+    }
+    if !v.raw_runs.is_empty() {
+        println!(
+            "  raw undecoded frames 15-25 ({} distinct, hard bits):",
+            v.raw_runs.len()
+        );
+        for r in v.raw_runs.iter() {
+            let hex: String = r.bits.iter().map(|x| format!("{x:02x}")).collect();
+            println!("    [{:7.2} s] {:5} {:4}b {hex}", r.seconds, r.kind, r.nbits);
+        }
+    }
 }

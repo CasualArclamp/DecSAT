@@ -23,7 +23,8 @@
 pub mod code;
 pub mod si;
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 
 use decsat_core::Iq;
 use decsat_dsp::fir::Fir;
@@ -43,6 +44,15 @@ pub const LEAST_RATE: f64 = 50_000.0;
 const FRAME_S: f64 = 0.06 / 13.0;
 /// Log lines kept.
 const LINES: usize = 300;
+/// Paging events kept.
+const PAGING: usize = 64;
+/// Raw broadcast blocks kept for export. Shared by `Arc` into the view
+/// (an O(1) clone per frame), so this can be large without a per-frame cost.
+const BLOCKS_KEPT: usize = 16384;
+/// Distinct undecoded-frame runs (frames 15-25) kept for export.
+const RUNS_KEPT: usize = 2048;
+/// HM-sync (frames 19-25) decoded symbols kept.
+const HMS_KEPT: usize = 4096;
 /// Margin either side of a gated run, bits.
 const EDGE: usize = 8;
 /// Envelope smoothing, samples.
@@ -62,6 +72,59 @@ pub struct Gmr2Line {
     pub seconds: f64,
     pub title: String,
     pub text: String,
+}
+
+/// One retained spot-beam-map segment (type 0x06).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BeamSeg {
+    pub segment: u8,
+    pub beam: u8,
+    /// The segment's corner values (the shared six), kept raw.
+    pub corners: Vec<u8>,
+}
+
+/// A paging request seen on the carrier. EXPERIMENTAL (see
+/// [`si::SiMessage::Paging`]): the framing is not yet confirmed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PagingEvent {
+    pub seconds: f64,
+    pub kind: u8,
+    pub identities: Vec<String>,
+}
+
+/// A decoded 23-octet broadcast block, kept raw so it can be exported for
+/// off-line analysis (e.g. confirming the paging framing).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Gmr2Block {
+    pub seconds: f64,
+    /// The message name ("SI3", "PAGING", "0x3F", …).
+    pub name: String,
+    pub octets: [u8; 23],
+}
+
+/// A raw demodulated run that the decoder does not yet decode (frames 15-18
+/// "mseq", 19-25 "hms", or any other non-SCH/BCCH run), kept as hard bits
+/// (MSB first) for off-line analysis — e.g. looking for the paging channel.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Gmr2Run {
+    pub seconds: f64,
+    /// "mseq", "hms", or "run" for an unclassified run.
+    pub kind: String,
+    pub nbits: usize,
+    pub bits: Vec<u8>,
+}
+
+/// One decoded HM-sync run (frames 19-25): two 5-bit Walsh symbols A and B,
+/// each carried by 16 scrambler-free word pairs (16x repetition). Their
+/// meaning is open (a timing/hopping seed, not paging), but the channel the
+/// source marked "code not known yet" demodulates cleanly this way.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HmsSym {
+    pub seconds: f64,
+    pub a: u8,
+    pub b: u8,
+    /// Mean Walsh peak (0..1), ~1 when the run decoded cleanly.
+    pub quality: f32,
 }
 
 /// What the UI shows.
@@ -92,6 +155,18 @@ pub struct Gmr2View {
     pub si9: Option<si::Si9>,
     /// Beam-map (type 0x06) segments seen, of 22.
     pub beam_map_segments: u32,
+    /// Beam-map segments retained with their beam id and corner values.
+    pub beam_map: Vec<BeamSeg>,
+    /// Paging requests seen (experimental).
+    pub paging: Vec<PagingEvent>,
+    /// Every distinct broadcast block, raw, for export.
+    pub blocks: Arc<VecDeque<Gmr2Block>>,
+    /// Distinct undecoded-frame runs (15-25), hard bits, for export.
+    pub raw_runs: Arc<VecDeque<Gmr2Run>>,
+    /// Decoded HM-sync symbols (frames 19-25).
+    pub hms: Arc<VecDeque<HmsSym>>,
+    /// The most recent HM-sync (A, B).
+    pub hms_last: Option<(u8, u8)>,
     /// Message types seen, in order of first sight ("SI3", "0x06", …).
     pub seen: Vec<String>,
     pub lines: Vec<Gmr2Line>,
@@ -134,6 +209,12 @@ pub struct Gmr2Session {
     seen_blocks: HashSet<[u8; 23]>,
     seen_kinds: Vec<String>,
     segments: BTreeSet<u8>,
+    beams: BTreeMap<u8, (u8, Vec<u8>)>,
+    paging: VecDeque<PagingEvent>,
+    raw_blocks: Arc<VecDeque<Gmr2Block>>,
+    raw_runs: Arc<VecDeque<Gmr2Run>>,
+    seen_runs: HashSet<Vec<u8>>,
+    hms_syms: Arc<VecDeque<HmsSym>>,
     prev_sch: Option<(f64, Vec<SchInfo>)>,
     /// The beam's colour codes once a pair of S-SCH blocks settled the
     /// complement.
@@ -177,6 +258,12 @@ impl Gmr2Session {
             seen_blocks: HashSet::new(),
             seen_kinds: Vec::new(),
             segments: BTreeSet::new(),
+            beams: BTreeMap::new(),
+            paging: VecDeque::new(),
+            raw_blocks: Arc::new(VecDeque::new()),
+            raw_runs: Arc::new(VecDeque::new()),
+            seen_runs: HashSet::new(),
+            hms_syms: Arc::new(VecDeque::new()),
             prev_sch: None,
             colour: None,
             last_good: None,
@@ -317,9 +404,51 @@ impl Gmr2Session {
         match r.len() {
             600..=700 => self.sch(&r, t),
             3690..=3800 => self.bcch(&r, t),
-            1230..=1300 if mseq_check(&r) => self.view.mseq_runs += 1,
-            2050..=2110 if hms_check(&r) => self.view.hms_runs += 1,
-            _ => {}
+            n => {
+                let kind = if (1230..=1300).contains(&n) && mseq_check(&r) {
+                    self.view.mseq_runs += 1;
+                    "mseq"
+                } else if (2050..=2110).contains(&n) && hms_check(&r) {
+                    self.view.hms_runs += 1;
+                    if let Some((a, b, q)) = decode_hms(&r) {
+                        self.view.hms_last = Some((a, b));
+                        let syms = Arc::make_mut(&mut self.hms_syms);
+                        syms.push_back(HmsSym { seconds: t, a, b, quality: q });
+                        while syms.len() > HMS_KEPT {
+                            syms.pop_front();
+                        }
+                    }
+                    "hms"
+                } else if n < 200 {
+                    return;
+                } else {
+                    "run"
+                };
+                self.keep_run(kind, &r, t);
+            }
+        }
+    }
+
+    /// Pack a run's hard bits (MSB first) and keep it, deduplicated by
+    /// content, for export.
+    fn keep_run(&mut self, kind: &str, r: &[f32], t: f64) {
+        let mut bits = vec![0u8; r.len().div_ceil(8)];
+        for (i, &x) in r.iter().enumerate() {
+            if x < 0.0 {
+                bits[i / 8] |= 0x80 >> (i % 8);
+            }
+        }
+        if self.seen_runs.insert(bits.clone()) {
+            let runs = Arc::make_mut(&mut self.raw_runs);
+            runs.push_back(Gmr2Run {
+                seconds: t,
+                kind: kind.into(),
+                nbits: r.len(),
+                bits,
+            });
+            while runs.len() > RUNS_KEPT {
+                runs.pop_front();
+            }
         }
     }
 
@@ -390,13 +519,34 @@ impl Gmr2Session {
             SiMessage::Si3(s) => self.view.si3 = Some(s.clone()),
             SiMessage::Si2(s) => self.view.si2 = Some(s.clone()),
             SiMessage::Si9(s) => self.view.si9 = Some(*s),
-            SiMessage::BeamMap { segment, .. } => {
+            SiMessage::BeamMap { segment, beam, body } => {
                 self.segments.insert(*segment);
+                self.beams
+                    .insert(*segment, (*beam, body.get(2..).unwrap_or(&[]).to_vec()));
             }
-            SiMessage::Other { .. } => {}
+            SiMessage::Paging { kind, identities } if fresh => {
+                self.paging.push_back(PagingEvent {
+                    seconds: t,
+                    kind: *kind,
+                    identities: identities.iter().map(ToString::to_string).collect(),
+                });
+                while self.paging.len() > PAGING {
+                    self.paging.pop_front();
+                }
+            }
+            SiMessage::Paging { .. } | SiMessage::Other { .. } => {}
         }
         if fresh {
             self.line(t, &name, si::describe(&m));
+            let raw = Arc::make_mut(&mut self.raw_blocks);
+            raw.push_back(Gmr2Block {
+                seconds: t,
+                name: name.clone(),
+                octets: b.octets,
+            });
+            while raw.len() > BLOCKS_KEPT {
+                raw.pop_front();
+            }
         }
     }
 
@@ -422,6 +572,19 @@ impl Gmr2Session {
         v.locked = self.last_good.is_some_and(|t| now - t < 5.0);
         v.eb_n0_db = self.snr.map_or(0.0, |s| 10.0 * s.max(1e-3).log10());
         v.beam_map_segments = self.segments.len() as u32;
+        v.beam_map = self
+            .beams
+            .iter()
+            .map(|(&segment, (beam, corners))| BeamSeg {
+                segment,
+                beam: *beam,
+                corners: corners.clone(),
+            })
+            .collect();
+        v.paging = self.paging.iter().cloned().collect();
+        v.blocks = Arc::clone(&self.raw_blocks);
+        v.raw_runs = Arc::clone(&self.raw_runs);
+        v.hms = Arc::clone(&self.hms_syms);
         v.seen = self.seen_kinds.clone();
         v.lines = self.lines.iter().cloned().collect();
         v.scatter = self.scatter.iter().copied().collect();
@@ -639,6 +802,43 @@ fn pilot_offset(r: &[f32]) -> usize {
         .unwrap_or(0)
 }
 
+/// Decode an HM-sync run (frames 19–25): 64 Walsh-32 words with a scrambler
+/// of period 32 words, so word w and word w+32 multiply to a scrambler-free
+/// Walsh row ([`code::walsh_pair`]). The 32 pairs carry two 5-bit symbols —
+/// A from pairs 0..16, B from 16..32 — each repeated 16 times. Returns
+/// (A, B, mean peak) at the chip offset that decodes best.
+fn decode_hms(r: &[f32]) -> Option<(u8, u8, f32)> {
+    let mode = |s: &[usize]| -> u8 {
+        let mut cnt = [0u16; 32];
+        for &k in s {
+            cnt[k] += 1;
+        }
+        (0..32u8).max_by_key(|&i| cnt[usize::from(i)]).unwrap_or(0)
+    };
+    let mut best: Option<(f32, u8, u8)> = None;
+    for o in 0..32 {
+        let Some(c) = r.get(o..o + 64 * 32) else {
+            continue;
+        };
+        let mut ks = [0usize; 32];
+        let mut tot = 0.0f32;
+        for (w, k) in ks.iter_mut().enumerate() {
+            let (idx, pk) = code::walsh_pair(
+                &c[32 * w..32 * w + 32],
+                &c[32 * (w + 32)..32 * (w + 32) + 32],
+            );
+            *k = idx;
+            tot += pk;
+        }
+        let a = mode(&ks[0..16]);
+        let b = mode(&ks[16..32]);
+        if best.is_none_or(|(t, _, _)| tot > t) {
+            best = Some((tot, a, b));
+        }
+    }
+    best.map(|(t, a, b)| (a, b, t / 32.0))
+}
+
 /// Frames 15–18: each rail is the m-sequence s[n] = s[n−2] ^ s[n−11].
 fn mseq_check(r: &[f32]) -> bool {
     let b: Vec<u8> = r.iter().map(|&x| u8::from(x < 0.0)).collect();
@@ -670,4 +870,28 @@ fn hms_check(r: &[f32]) -> bool {
         }
         sum / 32.0 > 0.8
     })
+}
+
+#[cfg(test)]
+mod hms_tests {
+    use super::*;
+
+    fn chips(hex: &str, n: usize) -> Vec<f32> {
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        (0..n)
+            .map(|i| if (bytes[i / 8] >> (7 - i % 8)) & 1 == 1 { -1.0 } else { 1.0 })
+            .collect()
+    }
+
+    #[test]
+    fn hms_decodes_two_symbols() {
+        // A real HM-sync run captured on 1541.675 MHz (A=23, B=31).
+        let hex = "8b84634461d34fec1839185749f3d33a8b3d296fa8bd230cef8f83a711c6c50a852c5ad40c565da1dd5e9053920cd9eb3efdd970411c8346f90d7f4432c97606e29cb038d93ad1b42f9cc765c949f16f25b85cef0659f8d8dbadff8487b9c70b98ed6ba98240014d878b7366e8fe93ac15d813c8273bb451d4c250b5f8843e6bea82f5dd08b5d97571507131df6aba5c1da440093e244a6a7919153e78a05393ec4acc4d6530cb38b437f9350495b08da864b016d785ea206f9be9dd5bafe09f8bfa2951bfac48dd490a5e0cafdf6806432ec58660cf61b1bd3b66ede12f5e62fe740d3f1b2967db1ee215f071b7f53a8cb1755ebe52d2c74dab362361ed58fd73e00a00";
+        let r = chips(hex, 2073);
+        let (a, b, q) = decode_hms(&r).expect("decodes");
+        assert_eq!((a, b), (23, 31));
+        assert!(q > 0.8, "clean run, got q={q}");
+    }
 }

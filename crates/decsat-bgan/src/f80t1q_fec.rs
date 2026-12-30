@@ -100,15 +100,22 @@ pub fn parse_cipm_qpsk(text: &str) -> Result<(usize, usize, usize, Vec<u32>), Ta
     Ok((d, df, fecsy, slots))
 }
 
-/// Load the narrow-bearer tables for one coding level (e.g. "L8").
+/// Load the narrow-bearer tables for one coding level (e.g. "L8"), 4B variant.
 pub fn load_level(level: &str) -> Result<LevelTables, TableError> {
+    load_level_variant(level, "4B")
+}
+
+/// Load the tables for one coding level and block variant ("4B" = 4x640, or
+/// "1B" = a single 2560-symbol block). F80T1Q-1B and F80T1Q-4B share framing
+/// (UW, pilots) but differ only in FEC block structure (Table 5.10).
+pub fn load_level_variant(level: &str, variant: &str) -> Result<LevelTables, TableError> {
     let (c1, c2) = locate()?;
     let fl = file_level(level);
     let rd = |p: std::path::PathBuf| {
         std::fs::read_to_string(&p).map_err(|e| TableError::NotFound(format!("{}: {e}", p.display())))
     };
-    let tci = rd(c1.join(format!("F80T1Q{fl}_4B_TCI.TXT")))?;
-    let cipm = rd(c2.join(format!("F80T1Q{fl}_4B_CIPM.TXT")))?;
+    let tci = rd(c1.join(format!("F80T1Q{fl}_{variant}_TCI.TXT")))?;
+    let cipm = rd(c2.join(format!("F80T1Q{fl}_{variant}_CIPM.TXT")))?;
     let perm = parse_tci(&tci)?;
     let (d, df, fecsy, slots) = parse_cipm_qpsk(&cipm)?;
     if perm.len() != df {
@@ -227,12 +234,14 @@ pub fn decode_block(
 fn resolve_orientation(frames: &[Frame], t: &LevelTables, pm: &[bool], qm: &[bool]) -> (u8, bool) {
     let mut dec = TurboDecoder::new();
     let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let bs = if t.fecsy > 0 { t.fecsy } else { 640 };
     let owned: Vec<Vec<C32>> = frames
         .iter()
         .take(6)
         .flat_map(|f| {
             let d = f.data_symbols();
-            (0..4).map(move |b| d[b * 640..(b + 1) * 640].to_vec())
+            let nb = d.len() / bs;
+            (0..nb).map(move |b| d[b * bs..(b + 1) * bs].to_vec()).collect::<Vec<_>>()
         })
         .collect();
     let (mut best, mut arg) = (-1.0f32, (0u8, false));
@@ -261,11 +270,13 @@ pub fn decode_frames(frames: &[Frame], level: &str) -> Result<Vec<BlockOut>, Tab
     let mut dec = TurboDecoder::new();
     let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut out = Vec::new();
+    let bs = if t.fecsy > 0 { t.fecsy } else { 640 };
     for f in frames {
         let d = f.data_symbols();
-        for b in 0..4 {
+        let nb = d.len() / bs;
+        for b in 0..nb {
             out.push(decode_block(
-                &d[b * 640..(b + 1) * 640], &t, rot, conj, &pm, &qm,
+                &d[b * bs..(b + 1) * bs], &t, rot, conj, &pm, &qm,
                 &mut dec, &mut sl, &mut ls, &mut lp, &mut lq,
             ));
         }
@@ -283,9 +294,14 @@ pub type Loaded = (LevelTables, Vec<bool>, Vec<bool>);
 /// Load the tables for a set of levels once, for reuse across many frames
 /// (e.g. a streaming session). Unknown/absent levels are skipped.
 pub fn load_candidates(levels: &[&str]) -> Vec<Loaded> {
+    load_candidates_variant(levels, "4B")
+}
+
+/// Like [`load_candidates`] but for a given block variant ("4B" or "1B").
+pub fn load_candidates_variant(levels: &[&str], variant: &str) -> Vec<Loaded> {
     levels
         .iter()
-        .filter_map(|l| load_level(l).ok())
+        .filter_map(|l| load_level_variant(l, variant).ok())
         .map(|t| {
             let (pm, qm) = parity_masks(&t);
             (t, pm, qm)
@@ -328,10 +344,13 @@ pub fn decode_frames_loaded(
     let mut dec = TurboDecoder::new();
     let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut out = Vec::new();
+    // Block size from the tables: 640 for 4B, 2560 for a single 1B block.
+    let bs = loaded.first().map(|(t, _, _)| t.fecsy).filter(|&b| b > 0).unwrap_or(640);
     for f in frames {
         let d = f.data_symbols();
-        for b in 0..4 {
-            let sym = &d[b * 640..(b + 1) * 640];
+        let nb = d.len() / bs;
+        for b in 0..nb {
+            let sym = &d[b * bs..(b + 1) * bs];
             // block 0: trust the UW level; else search the candidates.
             let fixed = if b == 0 {
                 loaded.iter().position(|(t, _, _)| t.level == f.level)
@@ -414,10 +433,13 @@ mod roundtrip {
         sym
     }
 
-    fn try_level(level: &str) {
+    fn try_level(level: &str) -> bool {
         let t = match load_level(level) {
             Ok(t) => t,
-            Err(_) => return, // no tables in this environment: skip
+            Err(_) => {
+                eprintln!("round-trip {level}: SKIPPED (tables not found)");
+                return false; // no tables in this environment: skip
+            }
         };
         let info: Vec<u8> = (0..t.d).map(|i| ((i * 2654435761) >> 13 & 1) as u8).collect();
         let (df, p, q) = turbo_encode(&info, &t.perm);
@@ -432,12 +454,20 @@ mod roundtrip {
             o.agreement
         );
         assert!(o.decoded, "{level}: clean block not accepted");
+        eprintln!("round-trip {level}: OK (agreement {:.3})", o.agreement);
+        true
     }
 
     #[test]
     fn clean_blocks_round_trip_all_levels() {
-        for l in Q_LEVELS {
-            try_level(l);
+        let tested: Vec<&str> = Q_LEVELS.iter().copied().filter(|l| try_level(l)).collect();
+        eprintln!("round-trip: {} level(s) actually tested: {:?}", tested.len(), tested);
+        // If the Annex C tables are present, L2 must be among the tested levels
+        // and must pass. If nothing was tested, the tables were not located
+        // (point DECSAT_BGAN_ANNEX at the folder that holds both AnnexC1 and
+        // AnnexC2) — a vacuous pass otherwise hides a real failure.
+        if !tested.is_empty() {
+            assert!(tested.contains(&"L2"), "tables present but L2 was not tested");
         }
     }
 }

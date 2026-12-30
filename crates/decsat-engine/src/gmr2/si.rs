@@ -101,6 +101,96 @@ pub enum SiMessage {
         kind: u8,
         body: Vec<u8>,
     },
+    /// A paging request: the mobile identities being called. EXPERIMENTAL:
+    /// the GMR-2+ paging message type and its exact framing are not yet
+    /// confirmed; identities are recovered by scanning for Mobile Identity
+    /// IEs (the identity *coding* is the GSM one, tested). `kind` keeps the
+    /// raw message type so an operator can confirm which it was.
+    Paging {
+        kind: u8,
+        identities: Vec<MobileId>,
+    },
+}
+
+/// A mobile identity (GSM/GMR Mobile Identity IE, 24.008 cl. 10.5.1.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MobileId {
+    Imsi(String),
+    Imei(String),
+    Imeisv(String),
+    Tmsi(u32),
+    None,
+}
+
+impl std::fmt::Display for MobileId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MobileId::Imsi(s) => write!(f, "IMSI {s}"),
+            MobileId::Imei(s) => write!(f, "IMEI {s}"),
+            MobileId::Imeisv(s) => write!(f, "IMEISV {s}"),
+            MobileId::Tmsi(t) => write!(f, "TMSI {t:08X}"),
+            MobileId::None => write!(f, "(no identity)"),
+        }
+    }
+}
+
+/// Decode a Mobile Identity IE *value* (without its length octet). Returns
+/// `None` if the bytes are not a well-formed identity, which keeps the
+/// paging scanner below from matching arbitrary data.
+pub fn mobile_identity(v: &[u8]) -> Option<MobileId> {
+    let first = *v.first()?;
+    let odd = (first >> 3) & 1 == 1;
+    match first & 0x07 {
+        0 => Some(MobileId::None),
+        4 => (v.len() == 5).then(|| MobileId::Tmsi(u32::from_be_bytes([v[1], v[2], v[3], v[4]]))),
+        ty @ (1 | 2 | 3) => {
+            let mut s = String::new();
+            let push = |s: &mut String, nib: u8| -> Option<()> {
+                (nib <= 9).then(|| s.push(char::from(b'0' + nib)))
+            };
+            push(&mut s, first >> 4)?;
+            for (i, &o) in v[1..].iter().enumerate() {
+                push(&mut s, o & 0x0f)?;
+                let hi = o >> 4;
+                // On the last octet of an even-length identity the high
+                // nibble is the 0xF filler; everywhere else it is a digit.
+                if !(i + 2 == v.len() && !odd && hi == 0x0f) {
+                    push(&mut s, hi)?;
+                }
+            }
+            // A real identity is 14..=16 digits (IMSI/IMEI 15, IMEISV 16).
+            // The old floor of 6 let short control fields pass as identities.
+            (14..=16).contains(&s.len()).then(|| match ty {
+                1 => MobileId::Imsi(s),
+                2 => MobileId::Imei(s),
+                _ => MobileId::Imeisv(s),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// EXPERIMENTAL paging scan: walk a message body treating it as a run of
+/// length-prefixed Mobile Identity IEs (as a Paging Request carries them)
+/// and collect every identity that decodes cleanly. Returns empty when the
+/// body is not a paging message, so `parse` can fall back to `Other`.
+pub fn parse_paging(body: &[u8]) -> Vec<MobileId> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let len = usize::from(body[i]);
+        if (1..=8).contains(&len) && i + 1 + len <= body.len() {
+            if let Some(id) = mobile_identity(&body[i + 1..i + 1 + len]) {
+                if id != MobileId::None {
+                    out.push(id);
+                    i += 1 + len;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 fn bcd2(o: u8) -> String {
@@ -182,10 +272,20 @@ pub fn parse(b: &[u8; 23]) -> SiMessage {
             beam: body[1],
             body: body.to_vec(),
         },
-        _ => SiMessage::Other {
+        // 0x3f / 0x3a are the beam-scoped control channel (characterised from
+        // captures), not paging — keep them raw and never scan them.
+        0x3f | 0x3a => SiMessage::Other {
             kind,
             body: body.to_vec(),
         },
+        _ => {
+            let identities = parse_paging(body);
+            if identities.is_empty() {
+                SiMessage::Other { kind, body: body.to_vec() }
+            } else {
+                SiMessage::Paging { kind, identities }
+            }
+        }
     }
 }
 
@@ -197,6 +297,7 @@ pub fn name(m: &SiMessage) -> String {
         SiMessage::Si9(_) => "SI9".into(),
         SiMessage::BeamMap { .. } => "0x06".into(),
         SiMessage::Other { kind, .. } => format!("0x{kind:02X}"),
+        SiMessage::Paging { .. } => "PAGING".into(),
     }
 }
 
@@ -247,6 +348,10 @@ pub fn describe(m: &SiMessage) -> String {
             )
         }
         SiMessage::Other { body, .. } => hex(body),
+        SiMessage::Paging { kind, identities } => format!(
+            "paging (type 0x{kind:02X}) · {}",
+            identities.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
+        ),
     }
 }
 
@@ -304,5 +409,15 @@ mod tests {
         let SiMessage::Si9(s) = m else { panic!() };
         assert!((s.cta_ms - 289.47).abs() < 0.01);
         assert_eq!(s.epoch_slots, 405);
+    }
+
+    #[test]
+    fn control_block_0x3f_is_not_paging() {
+        // A real 0x3F control block the old loose scan misread as
+        // "IMEI 4060866" (7 digits). It must stay Other, never Paging.
+        let m = parse(&oct(
+            "45 06 3f 00 74 e0 d4 04 4a 60 80 66 53 85 39 71 12 1e 2b 2b 2b 2b 2b",
+        ));
+        assert!(matches!(m, SiMessage::Other { kind: 0x3f, .. }));
     }
 }

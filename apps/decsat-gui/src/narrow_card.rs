@@ -22,17 +22,38 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
 
     // When the ETSI Annex C tables are missing the session says so here and
     // never gets to decode.
-    if v.frames == 0 && (v.message.contains("Annex") || v.message.contains("tables")) {
+    if !v.sync_locked && (v.message.contains("Annex") || v.message.contains("tables")) {
         ui.colored_label(bad, &v.message);
         return;
+    }
+
+    // Synced but not decoding: surface the status message (e.g. missing level
+    // tables, wrong block variant) so it is not a silent "0 blocks".
+    if v.sync_locked && v.crc_pdus == 0 && !v.message.is_empty() {
+        ui.colored_label(wait, &v.message);
+        // When blocks decode but no PDU reassembles, let the raw decoded
+        // payload be saved for offline inspection (idle vs corrupted content).
+        if v.blocks_ok > 0 && !v.raw_payload.is_empty() {
+            if ui.button(format!("Save raw payload ({} B)…", v.raw_payload.len())).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("binary", &["bin"])
+                    .set_file_name("bgan_narrow_rawpayload.bin")
+                    .save_file()
+            {
+                let _ = std::fs::write(&path, &v.raw_payload);
+            }
+        }
+        ui.add_space(4.0);
     }
 
     egui::Grid::new(("bgan_narrow", id))
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("Frame sync");
-            if v.locked {
-                ui.colored_label(good, "locked · UW L8");
+            if v.sync_locked {
+                let lvl = v.level.as_deref().unwrap_or("?");
+                let var = v.variant.as_deref().map(|x| format!(" · {x}")).unwrap_or_default();
+                ui.colored_label(good, format!("locked · UW {lvl}{var}"));
             } else {
                 ui.colored_label(wait, "searching…");
             }
