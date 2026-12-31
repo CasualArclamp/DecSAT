@@ -109,6 +109,8 @@ pub struct Options {
     pub decimate: Option<u32>,
     /// Open the survey and start it once the carriers are found.
     pub survey: bool,
+    /// Open the About window.
+    pub about: bool,
     /// Open the Ku-band beacon list.
     pub beacons: bool,
     /// The BISS key every claimed VFO is given.
@@ -263,6 +265,7 @@ impl Options {
                             .ok_or("--decimate: 1, 2, 4 … 64")?,
                     );
                 }
+                Some("--about") => o.about = true,
                 Some("--beacons") => o.beacons = true,
                 Some("--survey") => o.survey = true,
                 Some("--select") => {

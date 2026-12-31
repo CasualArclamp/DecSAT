@@ -5,6 +5,7 @@
 //! DecSAT desktop GUI: an SDR++-style wideband waterfall with VFOs, each
 //! running a decoder of your choice.
 
+mod about;
 mod adsb_names;
 mod auto_pick;
 mod automation;
@@ -80,7 +81,7 @@ fn main() -> eframe::Result {
             eprintln!("decsat-gui: {e}");
             eprintln!(
                 "usage: decsat-gui [capture] [--hackrf MHZ | --fobos MHZ | --airspy MHZ | --sdrplay MHZ | --remote HOST[:PORT] [--remote-radio KEY] [--remote-dumb] | --sdrpp HOST[:PORT] [--net-mhz MHZ]] [--rate MSPS] [--lo MHZ] [--plan FILE.json] [--claim-carriers] \
-                 [--claim-auto] [--vfo-at OFFSET_HZ[:BW_HZ]] [--decoder id|ip|ts|dvbs|tpc|cdm600|cdm570|trunk|auto|fastlink|viterbi|cid|is19|bgan|aero|gmr2|stdc|beacon|p3|psk|tdma|pool|rec|spec[,…]] [--beacons] \
+                 [--claim-auto] [--vfo-at OFFSET_HZ[:BW_HZ]] [--decoder id|ip|ts|dvbs|tpc|cdm600|cdm570|trunk|auto|fastlink|viterbi|cid|is19|bgan|aero|gmr2|stdc|beacon|p3|psk|tdma|pool|rec|spec[,…]] [--beacons] [--about] \
                  [--select N] [--view LO_HZ:HI_HZ] [--after SECS] [--screenshot OUT.png] [--ts-viewer] [--radar-scope] [--radar-range NM] \
                  [--radar-track HEX] [--play-audio] [--survey] [--tx-panel] [--radio-panel] [--remote-panel] [--bias-tee] [--decimate N] [--panel-scroll PX] [--lo-high] [--flip] [--amp] [--lna DB] [--vga DB] [--wireshark] [--session-log] [--biss-key KEY] [--watch] [--watch-after S]"
             );
@@ -148,6 +149,7 @@ fn main() -> eframe::Result {
                 app.log.start(&prefs::output_dir());
             }
             app.beacon_window.open |= opts.beacons;
+            app.about |= opts.about;
             // Claimed VFOs keep `VfoSettings::new`'s temp-dir output folder.
             if let Some(k) = opts.decoder {
                 app.new_decoder = k;
@@ -326,6 +328,8 @@ struct App {
     satellite_edit: String,
     /// Every carrier in the span tried in turn.
     survey: survey::Survey,
+    /// The About window is open.
+    about: bool,
     /// The Ku-band beacon list, and whose beacons the waterfall marks
     /// ("auto", "none", "all" or a satellite's title).
     beacon_window: beacon_list::BeaconWindow,
@@ -492,6 +496,7 @@ impl Default for App {
             unnamed_kept: prefs::unnamed_kept(),
             satellite_edit: String::new(),
             survey: Default::default(),
+            about: false,
             beacon_window: beacon_list::BeaconWindow::new(),
             beacon_marks: prefs::beacon_marks(),
             beacon_marks_before: String::new(),
@@ -3722,6 +3727,7 @@ impl eframe::App for App {
             self.band.span(),
         );
         egui::Panel::top("menubar").show(ui, |ui| self.menu_bar(ui));
+        about::window(ui.ctx(), &mut self.about);
         #[cfg(all(windows, feature = "uhd"))]
         self.uhd_panel(ui.ctx());
         #[cfg(feature = "pluto")]
