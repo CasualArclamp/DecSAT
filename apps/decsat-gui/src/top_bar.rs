@@ -97,6 +97,9 @@ impl App {
             ui.menu_button("Satellite", |ui| self.satellite_menu(ui));
             ui.menu_button("Tools", |ui| self.tools_menu(ui));
             ui.menu_button("Audio", |ui| self.audio_menu(ui));
+            if ui.button("About").clicked() {
+                self.about = !self.about;
+            }
             // Right to left: the source at the far right, what is running
             // beside it.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
