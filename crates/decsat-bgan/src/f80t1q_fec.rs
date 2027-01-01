@@ -1,29 +1,75 @@
-// made for the narrow Inmarsat forward bearer (F80T1Q4B)
+// made for the narrow Inmarsat forward bearer (F80T1Q-1B / -4B) by Sinager;
+// demap, acceptance and level search reworked by CasualArclamp
 //! FEC for the narrow F80T1Q bearer: QPSK soft demap, de-interleave, turbo
 //! decode and descramble, to the block payload.
 //!
 //! Reuses the bearer-independent parts of the wide-bearer receiver:
 //! [`crate::fec::deinterleave`], [`crate::turbo`] (same SRCC) and
-//! [`crate::frame::scramble`] (1+X+X^15, 0x6959). Only two things are new for
-//! the narrow bearer: the Annex C.2 file carries **two** bits per symbol
-//! (QPSK) instead of four (16-QAM), and the demap is the QPSK one.
+//! [`crate::frame::scramble`] (1+X+X^15, 0x6959). Two things are new: the
+//! Annex C.2 file carries two bits per symbol (QPSK) instead of four, and the
+//! acceptance test is scaled to these shorter blocks.
 //!
 //! The Annex C tables are ETSI copyright and not in the repo; they load from
 //! the same place as the wide bearer (see [`crate::tables`]).
 
-use crate::f80t1q::Frame;
-use crate::fec::deinterleave;
-use crate::frame::{self, C32};
+use crate::f80t1q::{Frame, Q_LEVELS};
+use crate::fec::{deinterleave, payload_bytes};
+use crate::frame::C32;
 use crate::tables::{LevelTables, TableError, locate, parse_tci};
 use crate::turbo::{TurboDecoder, turbo_encode};
 
-/// Parity-agreement acceptance threshold (same calibration as the wide bearer).
-pub const ACCEPT: f32 = 0.70;
+/// What a block must reach to be taken as right, by level: the share of its
+/// parity bits that match when it is encoded again, and the likelihood ratio
+/// in nats per channel bit (the wide bearer's two tests, see
+/// [`crate::fec::decode_block`]). One pair of lines does not do here. The
+/// wide bearer's 1200 nats are more than a 4B block can score (1280 channel
+/// bits x ln 2 = 887), and the weaker the code, the nearer some codeword lies
+/// to any input: at R, with 164 parity bits, noise reaches an agreement of
+/// 0.945. Each line lies between the best wrong and the worst right decode
+/// that the test `calibrate` finds; at R the two meet, so there it favours
+/// refusing a block at the edge of its range.
+pub fn accept_lines(level: &str) -> (f32, f32) {
+    match level {
+        "L8" => (0.70, -0.09),
+        "L7" => (0.71, 0.04),
+        "L6" => (0.73, 0.10),
+        "L5" => (0.74, 0.19),
+        "L4" => (0.77, 0.29),
+        "L3" => (0.79, 0.36),
+        "L2" => (0.81, 0.42),
+        "L1" => (0.84, 0.48),
+        _ => (0.90, 0.60),
+    }
+}
 const ESCALE: f32 = 0.75;
 const NITER: usize = 10;
 
-fn file_level(l: &str) -> String {
-    if l == "R" { "RE".into() } else { l.into() }
+/// How a frame is divided into FEC blocks (Table 5.10). ETSI's Annex C
+/// archives (V1.1.1) hold tables for 4B only, so 1B is untested: it is tried
+/// when `F80T1Q<level>_1B_*.TXT` files are there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variant {
+    /// One block of 2560 symbols.
+    B1,
+    /// Four blocks of 640 symbols.
+    B4,
+}
+
+impl Variant {
+    pub const ALL: [Variant; 2] = [Variant::B4, Variant::B1];
+    /// As the Annex C file names have it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Variant::B1 => "1B",
+            Variant::B4 => "4B",
+        }
+    }
+    pub fn block_syms(self) -> usize {
+        match self {
+            Variant::B1 => 2560,
+            Variant::B4 => 640,
+        }
+    }
 }
 
 /// Read `D=`, `DF=`, `FECSy=` from a CIPM header line.
@@ -55,9 +101,8 @@ fn header_val(text: &str, name: &str) -> Option<usize> {
 /// into (D, DF, FECSy, packed slots) in the same layout the wide-bearer
 /// loader produces, so [`crate::fec::deinterleave`] works unchanged.
 pub fn parse_cipm_qpsk(text: &str) -> Result<(usize, usize, usize, Vec<u32>), TableError> {
-    let d = header_val(text, "D").ok_or_else(|| TableError::Parse("no D=".into()))?;
-    let df = header_val(text, "DF").ok_or_else(|| TableError::Parse("no DF=".into()))?;
-    let fecsy = header_val(text, "FECSy").ok_or_else(|| TableError::Parse("no FECSy=".into()))?;
+    let val = |n: &str| header_val(text, n).ok_or_else(|| TableError::Parse(format!("no {n}=")));
+    let (d, df, fecsy) = (val("D")?, val("DF")?, val("FECSy")?);
     let mut slots = Vec::with_capacity(fecsy * 2);
     let mut started = false;
     for line in text.lines() {
@@ -100,27 +145,20 @@ pub fn parse_cipm_qpsk(text: &str) -> Result<(usize, usize, usize, Vec<u32>), Ta
     Ok((d, df, fecsy, slots))
 }
 
-/// Load the narrow-bearer tables for one coding level (e.g. "L8"), 4B variant.
-pub fn load_level(level: &str) -> Result<LevelTables, TableError> {
-    load_level_variant(level, "4B")
-}
-
-/// Load the tables for one coding level and block variant ("4B" = 4x640, or
-/// "1B" = a single 2560-symbol block). F80T1Q-1B and F80T1Q-4B share framing
-/// (UW, pilots) but differ only in FEC block structure (Table 5.10).
-pub fn load_level_variant(level: &str, variant: &str) -> Result<LevelTables, TableError> {
+/// Load the tables for one coding level (one of [`Q_LEVELS`]) and division.
+pub fn load_level(level: &str, variant: Variant) -> Result<LevelTables, TableError> {
     let (c1, c2) = locate()?;
-    let fl = file_level(level);
+    let fl = if level == "R" { "RE" } else { level };
     let rd = |p: std::path::PathBuf| {
-        std::fs::read_to_string(&p).map_err(|e| TableError::NotFound(format!("{}: {e}", p.display())))
+        std::fs::read_to_string(&p)
+            .map_err(|e| TableError::NotFound(format!("{}: {e}", p.display())))
     };
-    let tci = rd(c1.join(format!("F80T1Q{fl}_{variant}_TCI.TXT")))?;
-    let cipm = rd(c2.join(format!("F80T1Q{fl}_{variant}_CIPM.TXT")))?;
-    let perm = parse_tci(&tci)?;
-    let (d, df, fecsy, slots) = parse_cipm_qpsk(&cipm)?;
-    if perm.len() != df {
+    let v = variant.name();
+    let perm = parse_tci(&rd(c1.join(format!("F80T1Q{fl}_{v}_TCI.TXT")))?)?;
+    let (d, df, fecsy, slots) = parse_cipm_qpsk(&rd(c2.join(format!("F80T1Q{fl}_{v}_CIPM.TXT")))?)?;
+    if perm.len() != df || d + 4 != df || fecsy != variant.block_syms() {
         return Err(TableError::Parse(format!(
-            "interleaver length {} != DF {df}",
+            "F80T1Q{fl}_{v}: interleaver {}, D {d}, DF {df}, {fecsy} symbols",
             perm.len()
         )));
     }
@@ -134,260 +172,158 @@ pub fn load_level_variant(level: &str, variant: &str) -> Result<LevelTables, Tab
     })
 }
 
-/// QPSK soft LLRs, 2 per symbol in CIPM slot order (I0, Q0). `rot` applies a
-/// multiple of 90 deg and `conj` a reflection, to settle the constellation's
-/// discrete orientation. LLR convention L = ln P(0)/P(1) (positive = 0), as
-/// in [`crate::turbo`].
-fn demap_qpsk(sym: &[C32], rot: u8, conj: bool, out: &mut Vec<f32>) {
-    out.clear();
-    out.reserve(sym.len() * 2);
-    let m2 = sym.iter().map(|s| s.norm_sqr()).sum::<f32>() / sym.len().max(1) as f32;
-    let scale = 1.0 / (0.5 * m2 + 1e-9);
-    for s in sym {
-        let mut v = *s;
-        for _ in 0..rot {
-            v = C32::new(-v.im, v.re); // * i
-        }
-        if conj {
-            v = v.conj();
-        }
-        out.push(-scale * v.re);
-        out.push(-scale * v.im);
-    }
-}
-
-/// Present (non-punctured) p / q positions, from the slot table.
-fn parity_masks(t: &LevelTables) -> (Vec<bool>, Vec<bool>) {
-    let (mut pm, mut qm) = (vec![false; t.df], vec![false; t.df]);
-    for i in 0..t.slots.len() {
-        let (k, pos) = t.slot(i);
-        match k {
-            1 => pm[pos] = true,
-            2 => qm[pos] = true,
-            _ => {}
-        }
-    }
-    (pm, qm)
+/// The tables of every level of one division that are there to be read.
+pub fn load_all(variant: Variant) -> Vec<LevelTables> {
+    Q_LEVELS
+        .iter()
+        .filter_map(|l| load_level(l, variant).ok())
+        .collect()
 }
 
 /// One decoded block.
+#[derive(Debug, Clone)]
 pub struct BlockOut {
-    pub level: String,
+    pub level: &'static str,
+    /// Share of the parity bits that match when encoded again (0.5 = chance).
     pub agreement: f32,
+    /// Likelihood-ratio score, nats per channel bit.
+    pub lr: f32,
+    /// Passed both tests, see [`accept_lines`].
     pub decoded: bool,
-    /// Descrambled payload, D bits packed MSB-first (D/8 bytes).
+    /// Descrambled payload, D bits packed MSB first (D/8 bytes).
     pub payload: Vec<u8>,
 }
 
-fn pack_msb(bits: &[u8]) -> Vec<u8> {
-    bits.chunks(8)
-        .map(|c| c.iter().enumerate().fold(0u8, |b, (i, &v)| b | (v & 1) << (7 - i)))
-        .collect()
+/// The turbo decoder and its working memory.
+#[derive(Default)]
+pub struct Fec {
+    dec: TurboDecoder,
+    llr: Vec<f32>,
+    ls: Vec<f32>,
+    lp: Vec<f32>,
+    lq: Vec<f32>,
+    bits: Vec<u8>,
+    post: Vec<f32>,
 }
 
-/// Decode one 640-symbol block at a fixed orientation.
-pub fn decode_block(
-    sym: &[C32],
-    t: &LevelTables,
-    rot: u8,
-    conj: bool,
-    pm: &[bool],
-    qm: &[bool],
-    dec: &mut TurboDecoder,
-    slot_llr: &mut Vec<f32>,
-    ls: &mut Vec<f32>,
-    lp: &mut Vec<f32>,
-    lq: &mut Vec<f32>,
-) -> BlockOut {
-    demap_qpsk(sym, rot, conj, slot_llr);
-    deinterleave(slot_llr, t, ls, lp, lq);
-    let (mut bits, mut post) = (Vec::new(), Vec::new());
-    dec.decode(ls, lp, lq, &t.perm, NITER, ESCALE, &mut bits, &mut post);
-    let info = &bits[..t.d];
-    let (_dfb, p, q) = turbo_encode(info, &t.perm);
-    let agree = |par: &[u8], llr: &[f32], mask: &[bool]| -> (usize, usize) {
-        let (mut ok, mut n) = (0, 0);
-        for pos in 0..t.df {
-            if mask[pos] {
-                n += 1;
-                let hard = u8::from(llr[pos] < 0.0);
-                ok += usize::from(hard == par[pos]);
-            }
+impl Fec {
+    /// Decode one block of `t.fecsy` symbols in the constellation of Figure
+    /// 5.7, where the first bit of a symbol is the sign of I and the second
+    /// that of Q, 0 positive (Table 5.6). `None` when `sym` is not a block
+    /// of this table's length.
+    pub fn block(&mut self, sym: &[C32], t: &LevelTables) -> Option<BlockOut> {
+        if sym.len() != t.fecsy {
+            return None;
         }
-        (ok, n)
-    };
-    let (op, np) = agree(&p, lp, pm);
-    let (oq, nq) = agree(&q, lq, qm);
-    let ag = 0.5 * (op as f32 / np.max(1) as f32 + oq as f32 / nq.max(1) as f32);
-    let payload = pack_msb(&frame::scramble(info));
-    BlockOut {
-        level: t.level.clone(),
-        agreement: ag,
-        decoded: ag > ACCEPT,
-        payload,
-    }
-}
-
-/// Pick the constellation orientation (one of 4 rotations x reflection) that
-/// decodes best, from a sample of blocks. One setting holds for the whole
-/// recording (the front end's per-frame derotation fixes the rest).
-fn resolve_orientation(frames: &[Frame], t: &LevelTables, pm: &[bool], qm: &[bool]) -> (u8, bool) {
-    let mut dec = TurboDecoder::new();
-    let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let bs = if t.fecsy > 0 { t.fecsy } else { 640 };
-    let owned: Vec<Vec<C32>> = frames
-        .iter()
-        .take(6)
-        .flat_map(|f| {
-            let d = f.data_symbols();
-            let nb = d.len() / bs;
-            (0..nb).map(move |b| d[b * bs..(b + 1) * bs].to_vec()).collect::<Vec<_>>()
+        // ln P(0)/P(1) of a QPSK axis at unit power: 2 sqrt(2) y / N0. The
+        // noise is taken as the wide bearer's calibrated N0; max-log-MAP
+        // does not mind the scale.
+        let pwr = sym.iter().map(|s| s.norm_sqr()).sum::<f32>() / sym.len() as f32;
+        let k = 2.0 * std::f32::consts::SQRT_2 / crate::fec::N0 / pwr.max(1e-12).sqrt();
+        self.llr.clear();
+        self.llr
+            .extend(sym.iter().flat_map(|s| [k * s.re, k * s.im]));
+        deinterleave(&self.llr, t, &mut self.ls, &mut self.lp, &mut self.lq);
+        self.dec.decode(
+            &self.ls,
+            &self.lp,
+            &self.lq,
+            &t.perm,
+            NITER,
+            ESCALE,
+            &mut self.bits,
+            &mut self.post,
+        );
+        // Encode it again and compare with what came in, as
+        // `fec::decode_block` does: there is no CRC at this layer.
+        let info = &self.bits[..t.d];
+        let (df, p, q) = turbo_encode(info, &t.perm);
+        let streams = [&df, &p, &q];
+        let (mut par, mut same, mut ll) = (0usize, 0usize, 0.0f64);
+        for (i, &l) in self.llr.iter().enumerate() {
+            let (kind, pos) = t.slot(i);
+            let agree = streams[kind as usize][pos] == u8::from(l < 0.0);
+            if kind != 0 {
+                par += 1;
+                same += usize::from(agree);
+            }
+            let p_err = 1.0 / (1.0 + (l.abs() as f64).min(27.0).exp());
+            ll += if agree { (-p_err).ln_1p() } else { p_err.ln() } + std::f64::consts::LN_2;
+        }
+        let agreement = same as f32 / par.max(1) as f32;
+        let lr = (ll / self.llr.len() as f64) as f32;
+        let (least_ag, least_lr) = accept_lines(&t.level);
+        Some(BlockOut {
+            level: Q_LEVELS.iter().find(|l| **l == t.level).copied()?,
+            agreement,
+            lr,
+            decoded: df == self.bits && agreement > least_ag && lr > least_lr,
+            payload: payload_bytes(info),
         })
-        .collect();
-    let (mut best, mut arg) = (-1.0f32, (0u8, false));
-    for rot in 0..4u8 {
-        for conj in [false, true] {
-            let mut sum = 0.0f32;
-            for blk in &owned {
-                let o = decode_block(blk, t, rot, conj, pm, qm, &mut dec, &mut sl, &mut ls, &mut lp, &mut lq);
-                sum += o.agreement;
-            }
-            if sum > best {
-                best = sum;
-                arg = (rot, conj);
-            }
-        }
     }
-    arg
-}
 
-/// Decode every block of every frame at one coding level. Blocks at a
-/// different level stay with `decoded = false` (their agreement is near 0.5).
-pub fn decode_frames(frames: &[Frame], level: &str) -> Result<Vec<BlockOut>, TableError> {
-    let t = load_level(level)?;
-    let (pm, qm) = parity_masks(&t);
-    let (rot, conj) = resolve_orientation(frames, &t, &pm, &qm);
-    let mut dec = TurboDecoder::new();
-    let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut out = Vec::new();
-    let bs = if t.fecsy > 0 { t.fecsy } else { 640 };
-    for f in frames {
-        let d = f.data_symbols();
-        let nb = d.len() / bs;
-        for b in 0..nb {
-            out.push(decode_block(
-                &d[b * bs..(b + 1) * bs], &t, rot, conj, &pm, &qm,
-                &mut dec, &mut sl, &mut ls, &mut lp, &mut lq,
-            ));
-        }
-    }
-    Ok(out)
-}
-
-/// All QPSK coding levels this bearer defines (Annex C file names), strongest
-/// coding first. `R` is spelled `RE` in the files but named `R` here.
-pub const Q_LEVELS: [&str; 9] = ["L8", "L7", "L6", "L5", "L4", "L3", "L2", "L1", "R"];
-
-/// A loaded coding level: its tables and the present-position masks.
-pub type Loaded = (LevelTables, Vec<bool>, Vec<bool>);
-
-/// Load the tables for a set of levels once, for reuse across many frames
-/// (e.g. a streaming session). Unknown/absent levels are skipped.
-pub fn load_candidates(levels: &[&str]) -> Vec<Loaded> {
-    load_candidates_variant(levels, "4B")
-}
-
-/// Like [`load_candidates`] but for a given block variant ("4B" or "1B").
-pub fn load_candidates_variant(levels: &[&str], variant: &str) -> Vec<Loaded> {
-    levels
-        .iter()
-        .filter_map(|l| load_level_variant(l, variant).ok())
-        .map(|t| {
-            let (pm, qm) = parity_masks(&t);
-            (t, pm, qm)
-        })
-        .collect()
-}
-
-/// Decode every block, detecting each block's coding level. Block 0 of a frame
-/// takes the frame's UW level; blocks 1-3 are searched over `candidates`
-/// (default [`Q_LEVELS`]) and take the first level that passes acceptance, so
-/// the ~40 % of blocks coded for stronger terminals are reached too. The
-/// forward bearer changes code rate block by block (clause 5.3.3).
-pub fn decode_frames_auto(frames: &[Frame], candidates: &[&str]) -> Result<Vec<BlockOut>, TableError> {
-    let cand = if candidates.is_empty() { &Q_LEVELS[..] } else { candidates };
-    let loaded = load_candidates(cand);
-    if loaded.is_empty() {
-        return Err(TableError::NotFound("no QPSK level tables".into()));
-    }
-    // orientation: resolve once on the strongest level (first loaded).
-    let (t0, pm0, qm0) = &loaded[0];
-    let (rot, conj) = resolve_orientation(frames, t0, pm0, qm0);
-    Ok(decode_frames_loaded(frames, &loaded, rot, conj))
-}
-
-/// Resolve the constellation orientation from a sample of frames against the
-/// first loaded level. Exposed so a streaming session can resolve it once.
-pub fn resolve_orientation_for(frames: &[Frame], loaded: &[Loaded]) -> (u8, bool) {
-    let (t0, pm0, qm0) = &loaded[0];
-    resolve_orientation(frames, t0, pm0, qm0)
-}
-
-/// Decode frames with pre-loaded level tables and a known orientation. Block 0
-/// of each frame takes its UW level; blocks 1-3 are searched over `loaded`.
-pub fn decode_frames_loaded(
-    frames: &[Frame],
-    loaded: &[Loaded],
-    rot: u8,
-    conj: bool,
-) -> Vec<BlockOut> {
-    let mut dec = TurboDecoder::new();
-    let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut out = Vec::new();
-    // Block size from the tables: 640 for 4B, 2560 for a single 1B block.
-    let bs = loaded.first().map(|(t, _, _)| t.fecsy).filter(|&b| b > 0).unwrap_or(640);
-    for f in frames {
-        let d = f.data_symbols();
-        let nb = d.len() / bs;
-        for b in 0..nb {
-            let sym = &d[b * bs..(b + 1) * bs];
-            // block 0: trust the UW level; else search the candidates.
-            let fixed = if b == 0 {
-                loaded.iter().position(|(t, _, _)| t.level == f.level)
-            } else {
-                None
-            };
-            let order: Vec<usize> = match fixed {
-                Some(i) => vec![i],
-                None => (0..loaded.len()).collect(),
-            };
-            let mut best: Option<BlockOut> = None;
-            for &i in &order {
-                let (t, pm, qm) = &loaded[i];
-                let o = decode_block(
-                    sym, t, rot, conj, pm, qm, &mut dec, &mut sl, &mut ls, &mut lp, &mut lq,
-                );
-                let take = match &best {
-                    None => true,
-                    Some(bo) => o.agreement > bo.agreement,
+    /// Decode every block of a frame. The first takes the UW's level (clause
+    /// 5.3.4.0); each later one is tried at that level, then at the others,
+    /// and takes the first that passes. A block nothing fits comes back with
+    /// its best try, `decoded` false.
+    pub fn frame(&mut self, f: &Frame, tables: &[LevelTables], inverted: bool) -> Vec<BlockOut> {
+        let Some(n) = tables.first().map(|t| t.fecsy) else {
+            return Vec::new();
+        };
+        let uw = tables.iter().filter(|t| t.level == f.level);
+        let rest = tables.iter().filter(|t| t.level != f.level);
+        let order: Vec<&LevelTables> = uw.chain(rest).collect();
+        let data = f.data_symbols(inverted);
+        data.chunks_exact(n)
+            .enumerate()
+            .filter_map(|(b, sym)| {
+                let tries = if b == 0 && order[0].level == f.level {
+                    1
+                } else {
+                    order.len()
                 };
-                let accepted = o.decoded;
-                if take {
-                    best = Some(o);
+                let mut best: Option<BlockOut> = None;
+                for t in &order[..tries] {
+                    let Some(o) = self.block(sym, t) else {
+                        continue;
+                    };
+                    let done = o.decoded;
+                    if done || best.as_ref().is_none_or(|b| o.lr > b.lr) {
+                        best = Some(o);
+                    }
+                    if done {
+                        break;
+                    }
                 }
-                if accepted {
-                    break; // first level that passes wins
-                }
-            }
-            out.push(best.unwrap());
-        }
+                best
+            })
+            .collect()
     }
-    out
+}
+
+/// A block of a frame as transmitted, for the tests: scramble, encode,
+/// puncture and map. Never keys a radio.
+pub fn encode_block(bits: &[u8], t: &LevelTables) -> Vec<C32> {
+    let (df, p, q) = turbo_encode(&crate::frame::scramble(bits), &t.perm);
+    let streams = [&df, &p, &q];
+    let axis = |i: usize| {
+        let (kind, pos) = t.slot(i);
+        let a = std::f32::consts::FRAC_1_SQRT_2;
+        if streams[kind as usize][pos] == 0 {
+            a
+        } else {
+            -a
+        }
+    };
+    (0..t.fecsy)
+        .map(|s| C32::new(axis(2 * s), axis(2 * s + 1)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tx::Rng;
 
     #[test]
     fn qpsk_cipm_parses_two_bits_per_symbol() {
@@ -398,76 +334,101 @@ mod tests {
         // data idx 0 -> kind 0 pos 0; q idx 13 -> kind 2 pos 13-12=1
         assert_eq!(slots, vec![0, (2 << 16) | 1]);
     }
-}
 
-#[cfg(test)]
-mod roundtrip {
-    //! Clean-channel round trip with the real SRCC codec: encode a random
-    //! block, map it to QPSK, decode it. Validates that per-level tables and
-    //! the demap are self-consistent (and thus that level detection can tell
-    //! levels apart). Skipped when the ETSI Annex C tables are not present.
-    use super::*;
-    use crate::turbo::turbo_encode;
-
-    fn map_symbols(df: &[u8], p: &[u8], q: &[u8], t: &LevelTables) -> Vec<C32> {
-        // combined streams concatenated as data|p|q, each length DF.
-        let bit = |kind: usize, pos: usize| -> f32 {
-            let b = match kind {
-                0 => df[pos],
-                1 => p[pos],
-                _ => q[pos],
-            };
-            if b == 1 { 1.0 } else { -1.0 } // bit 1 -> +axis (demap convention)
-        };
-        let mut sym = vec![C32::new(0.0, 0.0); t.fecsy];
-        for i in 0..t.slots.len() {
-            let (k, pos) = t.slot(i);
-            let v = bit(k as usize, pos) / std::f32::consts::SQRT_2;
-            let s = i / 2;
-            if i % 2 == 0 {
-                sym[s].re = v;
-            } else {
-                sym[s].im = v;
-            }
+    fn have_tables() -> bool {
+        let ok = load_level("L8", Variant::B4).is_ok();
+        if !ok {
+            eprintln!("SKIP: Annex C tables not found (set DECSAT_BGAN_ANNEX)");
         }
-        sym
+        ok
     }
 
-    fn try_level(level: &str) -> bool {
-        let t = match load_level(level) {
-            Ok(t) => t,
-            Err(_) => {
-                eprintln!("round-trip {level}: SKIPPED (tables not found)");
-                return false; // no tables in this environment: skip
-            }
-        };
-        let info: Vec<u8> = (0..t.d).map(|i| ((i * 2654435761) >> 13 & 1) as u8).collect();
-        let (df, p, q) = turbo_encode(&info, &t.perm);
-        let sym = map_symbols(&df, &p, &q, &t);
-        let (pm, qm) = parity_masks(&t);
-        let mut dec = TurboDecoder::new();
-        let (mut sl, mut ls, mut lp, mut lq) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let o = decode_block(&sym, &t, 0, false, &pm, &qm, &mut dec, &mut sl, &mut ls, &mut lp, &mut lq);
-        assert!(
-            o.agreement > 0.99,
-            "{level}: clean block agreement {} (want ~1.0)",
-            o.agreement
-        );
-        assert!(o.decoded, "{level}: clean block not accepted");
-        eprintln!("round-trip {level}: OK (agreement {:.3})", o.agreement);
-        true
+    fn noisy(s: &[C32], esn0: f32, r: &mut Rng) -> Vec<C32> {
+        let sd = (10f32.powf(-esn0 / 10.0) / 2.0).sqrt();
+        s.iter()
+            .map(|v| v + C32::new(r.gauss() as f32, r.gauss() as f32) * sd)
+            .collect()
     }
 
+    /// Every level of both divisions, bit for bit, in noise.
     #[test]
-    fn clean_blocks_round_trip_all_levels() {
-        let tested: Vec<&str> = Q_LEVELS.iter().copied().filter(|l| try_level(l)).collect();
-        eprintln!("round-trip: {} level(s) actually tested: {:?}", tested.len(), tested);
-        // If the Annex C tables are present, L2 must be among the tested levels
-        // and must pass. If nothing was tested, the tables were not located
-        // (point DECSAT_BGAN_ANNEX at the folder that holds both AnnexC1 and
-        // AnnexC2) — a vacuous pass otherwise hides a real failure.
-        if !tested.is_empty() {
-            assert!(tested.contains(&"L2"), "tables present but L2 was not tested");
+    fn every_level_decodes() {
+        if !have_tables() {
+            return;
         }
+        let mut r = Rng(0xB10C);
+        let mut fec = Fec::default();
+        for v in Variant::ALL {
+            let all = load_all(v);
+            // the published archive has no 1B tables
+            assert!(all.len() == Q_LEVELS.len() || v == Variant::B1);
+            for t in &all {
+                // 4 dB above the Shannon limit at this many bits a symbol
+                let rate = t.d as f32 / t.fecsy as f32;
+                let esn0 = 10.0 * (2f32.powf(rate) - 1.0).log10() + 4.0;
+                for _ in 0..3 {
+                    let bits: Vec<u8> = (0..t.d).map(|_| r.bit()).collect();
+                    let o = fec.block(&noisy(&encode_block(&bits, t), esn0, &mut r), t);
+                    let o = o.unwrap();
+                    let name = format!("{} {} at {esn0:.1} dB", t.level, v.name());
+                    assert!(o.decoded, "{name}: {} {}", o.agreement, o.lr);
+                    let want = payload_bytes(&crate::frame::scramble(&bits));
+                    assert_eq!(o.payload, want, "{name}");
+                }
+            }
+        }
+    }
+
+    /// The figures behind the two acceptance lines: the best that noise and
+    /// blocks of another level reach, and the worst a right decode gives.
+    /// `cargo test --release -p decsat-bgan calibrate -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a long run: prints the acceptance test's margins"]
+    fn calibrate() {
+        use rayon::prelude::*;
+        let all = Variant::ALL.map(load_all);
+        let jobs: Vec<(usize, usize)> = (0..2)
+            .flat_map(|v| (0..all[v].len()).map(move |k| (v, k)))
+            .collect();
+        let lines: Vec<String> = jobs
+            .par_iter()
+            .map(|&(vi, k)| {
+                let (v, all) = (Variant::ALL[vi], &all[vi]);
+                let t = &all[k];
+                let mut r = Rng(0x5EED_CA11 + (vi * 16 + k) as u64 * 7919);
+                let mut fec = Fec::default();
+                let n = if v == Variant::B4 { 4000 } else { 1000 };
+                let (mut ag, mut lr, mut false_ok) = (0f32, f32::MIN, 0);
+                for i in 0..n {
+                    let sym = if i % 2 == 0 {
+                        noisy(&vec![C32::default(); t.fecsy], 0.0, &mut r)
+                    } else {
+                        let o = &all[(k + 1 + i / 2 % (all.len() - 1)) % all.len()];
+                        let bits: Vec<u8> = (0..o.d).map(|_| r.bit()).collect();
+                        noisy(&encode_block(&bits, o), (i % 13) as f32, &mut r)
+                    };
+                    let o = fec.block(&sym, t).unwrap();
+                    (ag, lr) = (ag.max(o.agreement), lr.max(o.lr));
+                    false_ok += usize::from(o.decoded);
+                }
+                let (mut gag, mut glr, mut right, mut kept) = (1f32, f32::MAX, 0, 0);
+                for i in 0..n / 2 {
+                    let bits: Vec<u8> = (0..t.d).map(|_| r.bit()).collect();
+                    let esn0 = -2.0 + (i % 56) as f32 * 0.25;
+                    let o = fec.block(&noisy(&encode_block(&bits, t), esn0, &mut r), t);
+                    let o = o.unwrap();
+                    if o.payload == payload_bytes(&crate::frame::scramble(&bits)) {
+                        right += 1;
+                        kept += usize::from(o.decoded);
+                        (gag, glr) = (gag.min(o.agreement), glr.min(o.lr));
+                    }
+                }
+                format!(
+                    "{} {:2}: wrong: agreement <= {ag:.3}, lr <= {lr:.3}, accepted {false_ok}/{n} | right: agreement >= {gag:.3}, lr >= {glr:.3}, kept {kept}/{right}",
+                    v.name(), t.level
+                )
+            })
+            .collect();
+        println!("{}", lines.join("\n"));
     }
 }

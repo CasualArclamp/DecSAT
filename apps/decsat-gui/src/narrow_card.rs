@@ -1,3 +1,4 @@
+// made for the narrow Inmarsat forward bearer (F80T1Q-1B / -4B) by Sinager
 //! The side-panel card for the Inmarsat BGAN narrow forward-link decoder
 //! (F80T1Q4B, QPSK). Shows what `NarrowView` carries and lets the user save
 //! the decoded broadcast PDUs. The QPSK constellation is drawn by the panel's
@@ -13,7 +14,7 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
     let bad = Color32::from_rgb(240, 110, 110);
 
     ui.add_space(6.0);
-    ui.label(RichText::new("Inmarsat BGAN narrow forward (F80T1Q4B · QPSK)").strong())
+    ui.label(RichText::new("Inmarsat BGAN narrow forward (F80T1Q · QPSK)").strong())
         .on_hover_text(
             "33.6 kBd QPSK signalling bearer (ETSI TS 102 744, Family SL). Turbo FEC per \
              block, then CRC-valid Bearer Control PDUs (the broadcast ones carry the \
@@ -22,7 +23,7 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
 
     // When the ETSI Annex C tables are missing the session says so here and
     // never gets to decode.
-    if !v.sync_locked && (v.message.contains("Annex") || v.message.contains("tables")) {
+    if v.tables_missing {
         ui.colored_label(bad, &v.message);
         return;
     }
@@ -33,15 +34,17 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
         ui.colored_label(wait, &v.message);
         // When blocks decode but no PDU reassembles, let the raw decoded
         // payload be saved for offline inspection (idle vs corrupted content).
-        if v.blocks_ok > 0 && !v.raw_payload.is_empty() {
-            if ui.button(format!("Save raw payload ({} B)…", v.raw_payload.len())).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("binary", &["bin"])
-                    .set_file_name("bgan_narrow_rawpayload.bin")
-                    .save_file()
-            {
-                let _ = std::fs::write(&path, &v.raw_payload);
-            }
+        if v.blocks_ok > 0
+            && !v.raw_payload.is_empty()
+            && ui
+                .button(format!("Save raw payload ({} B)…", v.raw_payload.len()))
+                .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("binary", &["bin"])
+                .set_file_name("bgan_narrow_rawpayload.bin")
+                .save_file()
+        {
+            let _ = std::fs::write(&path, &v.raw_payload);
         }
         ui.add_space(4.0);
     }
@@ -52,12 +55,22 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
             ui.label("Frame sync");
             if v.sync_locked {
                 let lvl = v.level.as_deref().unwrap_or("?");
-                let var = v.variant.as_deref().map(|x| format!(" · {x}")).unwrap_or_default();
+                let var = v
+                    .variant
+                    .as_deref()
+                    .map(|x| format!(" · {x}"))
+                    .unwrap_or_default();
                 ui.colored_label(good, format!("locked · UW {lvl}{var}"));
             } else {
                 ui.colored_label(wait, "searching…");
             }
             ui.end_row();
+
+            if v.sync_locked {
+                ui.label("Es/N0");
+                ui.label(format!("{:.1} dB · {:+.0} Hz", v.esn0_db, v.carrier_hz));
+                ui.end_row();
+            }
 
             if v.frames > 0 {
                 ui.label("Frames");
@@ -81,7 +94,10 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
                 // Decoded BulletinBoard identity (constant for a satellite/beam).
                 if let Some(rnc) = v.rnc_id {
                     ui.label("Network");
-                    let net = v.net_ver.map(|n| format!(" · net v{n}")).unwrap_or_default();
+                    let net = v
+                        .net_ver
+                        .map(|n| format!(" · net v{n}"))
+                        .unwrap_or_default();
                     let beam = v
                         .spot_beam_id
                         .map(|b| format!(" · spot-beam {b}"))
@@ -97,11 +113,11 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
             }
         });
 
-        // Decoded spot-beam coverage map: count, the current beam, and a
-        // GeoJSON export (coordinates are [lon, lat], as GeoJSON wants).
-        if !v.beam_map.is_empty() {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
+    // Decoded spot-beam coverage map: count, the current beam, and a
+    // GeoJSON export (coordinates are [lon, lat], as GeoJSON wants).
+    if !v.beam_map.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Spot-beam map: {} beams", v.beam_map.len())).weak());
                 if ui.button("Save GeoJSON…").clicked()
                     && let Some(path) = rfd::FileDialog::new()
@@ -144,71 +160,80 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
                     let _ = std::fs::write(&path, beam_map_svg(&v.beam_map, v.spot_beam_id));
                 }
             });
-        }
+    }
 
-        // Return-link schedule / status summary, decoded from the SDUs.
-        if !v.ret_channels.is_empty() || v.status_acks > 0 || !v.sysinfo_parts.is_empty() {
-            ui.add_space(4.0);
-            if !v.ret_channels.is_empty() {
-                // channel-index -> L-band Tx frequency (TS 102 744-3-1 §5.4.4.1.2),
-                // at offset 0; the offset bit adds at most 1.25 kHz.
-                let chans: Vec<String> = v
-                    .ret_channels
-                    .iter()
-                    .map(|c| format!("{c} ({:.3} MHz)", 1611.5 + *c as f64 * 0.0025))
-                    .collect();
-                ui.label(RichText::new(format!("Return channels: {}", chans.join(", "))).weak());
-            }
-            if v.status_acks > 0 {
-                ui.label(RichText::new(format!("Status acks: {}", v.status_acks)).weak());
-            }
-            if !v.sysinfo_parts.is_empty() {
-                let parts: Vec<String> = v.sysinfo_parts.iter().map(|p| p.to_string()).collect();
-                ui.label(RichText::new(format!("Sys-info index parts: {}", parts.join(", "))).weak());
-            }
+    // Return-link schedule / status summary, decoded from the SDUs.
+    if !v.ret_channels.is_empty() || v.status_acks > 0 || !v.sysinfo_parts.is_empty() {
+        ui.add_space(4.0);
+        if !v.ret_channels.is_empty() {
+            // channel-index -> L-band Tx frequency (TS 102 744-3-1 §5.4.4.1.2),
+            // at offset 0; the offset bit adds at most 1.25 kHz.
+            let chans: Vec<String> = v
+                .ret_channels
+                .iter()
+                .map(|c| format!("{c} ({:.3} MHz)", 1611.5 + *c as f64 * 0.0025))
+                .collect();
+            ui.label(RichText::new(format!("Return channels: {}", chans.join(", "))).weak());
         }
+        if v.status_acks > 0 {
+            ui.label(RichText::new(format!("Status acks: {}", v.status_acks)).weak());
+        }
+        if !v.sysinfo_parts.is_empty() {
+            let parts: Vec<String> = v.sysinfo_parts.iter().map(|p| p.to_string()).collect();
+            ui.label(RichText::new(format!("Sys-info index parts: {}", parts.join(", "))).weak());
+        }
+    }
 
-        // Bearer Control AVPs seen, by name (resolved from the ETSI tables).
-        if !v.avp_types.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new("Bearer Control AVPs").strong());
-            egui::Grid::new(("narrow_avps", id)).num_columns(2).striped(true).show(ui, |ui| {
+    // Bearer Control AVPs seen, by name (resolved from the ETSI tables).
+    if !v.avp_types.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Bearer Control AVPs").strong());
+        egui::Grid::new(("narrow_avps", id))
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
                 for (name, count) in &v.avp_types {
                     ui.label(name);
                     ui.label(RichText::new(count.to_string()).weak());
                     ui.end_row();
                 }
             });
-        }
+    }
 
-        // The System Information catalogue advertised by the RNC.
-        if !v.sysinfo_elements.is_empty() {
-            ui.add_space(4.0);
-            ui.collapsing(format!("System Info index ({} elements)", v.sysinfo_elements.len()), |ui| {
-                egui::Grid::new(("narrow_sii", id)).num_columns(2).striped(true).show(ui, |ui| {
-                    for (name, ver) in &v.sysinfo_elements {
-                        ui.label(name);
-                        ui.label(RichText::new(ver).weak());
-                        ui.end_row();
-                    }
-                });
+    // The System Information catalogue advertised by the RNC.
+    if !v.sysinfo_elements.is_empty() {
+        ui.add_space(4.0);
+        ui.collapsing(
+            format!("System Info index ({} elements)", v.sysinfo_elements.len()),
+            |ui| {
+                egui::Grid::new(("narrow_sii", id))
+                    .num_columns(2)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (name, ver) in &v.sysinfo_elements {
+                            ui.label(name);
+                            ui.label(RichText::new(ver).weak());
+                            ui.end_row();
+                        }
+                    });
+            },
+        );
+    }
+
+    // What signalling messages are arriving.
+    if !v.sdu_counts.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Signalling SDUs").weak());
+        egui::Grid::new(("bgan_narrow_sdu", id))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (name, n) in &v.sdu_counts {
+                    ui.label(name);
+                    ui.label(format!("{n}"));
+                    ui.end_row();
+                }
             });
-        }
-
-        // What signalling messages are arriving.
-        if !v.sdu_counts.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new("Signalling SDUs").weak());
-            egui::Grid::new(("bgan_narrow_sdu", id))
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for (name, n) in &v.sdu_counts {
-                        ui.label(name);
-                        ui.label(format!("{n}"));
-                        ui.end_row();
-                    }
-                });
-        }
+    }
 
     // Save the distinct CRC-valid broadcast PDUs, to calibrate / analyse the
     // BulletinBoard offline. File format: each PDU as a little-endian u16
@@ -229,7 +254,7 @@ pub fn show(ui: &mut Ui, v: &NarrowView, id: u32) {
                     .save_file()
             {
                 let mut blob = Vec::new();
-                for pdu in &v.broadcast_pdus {
+                for pdu in v.broadcast_pdus.iter() {
                     blob.extend_from_slice(&(pdu.len() as u16).to_le_bytes());
                     blob.extend_from_slice(pdu);
                 }
@@ -275,14 +300,20 @@ fn beam_map_svg(beams: &[(u8, Vec<(f32, f32)>)], current: Option<u8>) -> String 
             continue;
         }
         let is_cur = Some(*id) == current;
-        let pts: Vec<String> =
-            poly.iter().map(|&(lat, lon)| format!("{:.1},{:.1}", px(lon), py(lat))).collect();
+        let pts: Vec<String> = poly
+            .iter()
+            .map(|&(lat, lon)| format!("{:.1},{:.1}", px(lon), py(lat)))
+            .collect();
         let (fill, stroke, fop) = if is_cur {
             ("#e01010".to_string(), "#a00000".to_string(), 0.45)
         } else {
             // Spread non-current beams over distinct hues for separation.
             let hue = (idx as u32 * 47) % 360;
-            (format!("hsl({hue},60%,55%)"), format!("hsl({hue},55%,35%)"), 0.22)
+            (
+                format!("hsl({hue},60%,55%)"),
+                format!("hsl({hue},55%,35%)"),
+                0.22,
+            )
         };
         s.push_str(&format!(
             "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"{fop}\" \
@@ -292,7 +323,9 @@ fn beam_map_svg(beams: &[(u8, Vec<(f32, f32)>)], current: Option<u8>) -> String 
         ));
         // Label at the polygon's vertex centroid.
         let n = poly.len() as f32;
-        let (clat, clon) = poly.iter().fold((0.0f32, 0.0f32), |(a, b), &(lat, lon)| (a + lat, b + lon));
+        let (clat, clon) = poly
+            .iter()
+            .fold((0.0f32, 0.0f32), |(a, b), &(lat, lon)| (a + lat, b + lon));
         let (cx, cy) = (px(clon / n), py(clat / n));
         s.push_str(&format!(
             "<text x=\"{cx:.1}\" y=\"{cy:.1}\" font-size=\"{}\" font-weight=\"{}\" \

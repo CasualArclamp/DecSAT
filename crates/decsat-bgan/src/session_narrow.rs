@@ -1,45 +1,64 @@
-// made for the narrow Inmarsat forward bearer (F80T1Q4B)
+// made for the narrow Inmarsat forward bearer (F80T1Q-1B / -4B) by Sinager;
+// lock handling and the incremental PDU scan by CasualArclamp
 //! Streaming receiver for the narrow F80T1Q bearer, shaped like
 //! [`crate::session::BganSession`]/`BganView` so the engine can drive it the
 //! same way: feed IQ with [`NarrowSession::push`], read [`NarrowSession::view`]
 //! for the GUI.
 //!
-//! It runs the front end continuously (Gardner timing), buffers the QPSK
-//! symbols, and as whole frames arrive it syncs, FEC-decodes each block at its
-//! own level and carves CRC-valid BCtPDUs — all via the verified batch code in
-//! [`crate::f80t1q`], [`crate::f80t1q_fec`] and [`crate::f80t1q_reasm`]. Needs
-//! the ETSI Annex C tables (as the wide bearer does).
+//! About once a second it finds the frames in the symbols that came in
+//! ([`crate::f80t1q`]), decodes their blocks ([`crate::f80t1q_fec`]) and scans
+//! the new payload for CRC-valid BCtPDUs. Nothing is kept but what the next
+//! round needs, so it can run for days. Needs the ETSI Annex C tables (as the
+//! wide bearer does); without them it still shows the sync.
 
-use crate::f80t1q::{self, Frame, F80T1Q4B};
-use crate::f80t1q_fec::{self, Loaded};
-use crate::f80t1q_reasm;
+use crate::bctpdu_per::{self as per, SduType};
+use crate::f80t1q::{self, F80T1Q, Frame};
+use crate::f80t1q_fec::{self, BlockOut, Fec, Variant};
 use crate::frame::C32;
 use crate::frontend::FrontEnd;
+use crate::layers::bctpdu::{MAX_PDU, PduScanner};
+use crate::layers::stream::Rolling;
+use crate::tables::LevelTables;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::sync::Arc;
 
-const MOS: usize = 2688;
-/// Process once this many new symbols have arrived (~a dozen frames).
+const MOS: usize = F80T1Q.mos;
+/// Process once this many new symbols have arrived (a dozen frames).
 const PROCESS_EVERY: usize = MOS * 12;
-/// Keep this many symbols before the next undecoded frame, for sync continuity.
+/// Symbols kept before the next undecoded frame.
 const SYNC_MARGIN: usize = MOS * 2;
+/// Rounds without the UW, or without a decoded block, before starting over.
+const LOSS_ROUNDS: u32 = 3;
+/// First blocks that must decode, of a round's dozen, to settle the block
+/// division and the spectrum's sense.
+const SETTLE_BLOCKS: usize = 3;
+/// Carrier offset worth moving the front end for, Hz.
+const RETUNE_HZ: f64 = 150.0;
+/// Distinct broadcast PDUs kept, and payload bytes kept while none is found.
+pub const KEPT_PDUS: usize = 1024;
+const RAW_CAP: usize = 16_384;
 
 /// Snapshot for the GUI (cheap to clone), mirroring `BganView`'s role.
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NarrowView {
+    /// FEC blocks are being decoded now.
     pub locked: bool,
-    /// Frame sync has locked (UW found), independent of FEC success.
+    /// The unique word is there now, whether or not blocks decode.
     pub sync_locked: bool,
     /// Coding level detected from the unique word (e.g. "L2"), if synced.
     pub level: Option<String>,
     /// Block variant chosen by FEC trial: "4B" (4x640) or "1B" (one 2560).
     pub variant: Option<String>,
-    /// Best turbo parity-agreement seen at the detected level (0.5 = no lock,
-    /// ~1.0 = clean decode; blocks are accepted above ~0.70). Diagnostic.
+    /// The receiver runs but found no Annex C tables.
+    pub tables_missing: bool,
+    /// Es/N0 from the known symbols, and the carrier offset.
+    pub esn0_db: f32,
+    pub carrier_hz: f64,
+    /// Best parity agreement in the last second or so: 0.5 is chance, 1.0 a
+    /// clean decode (the line is [`crate::f80t1q_fec::accept_lines`]).
     pub best_agreement: f32,
-    /// CRC-valid PDUs found by the best orientation during selection, on the
-    /// trial sample. 0 means no orientation produced a valid PDU. Diagnostic.
-    pub sel_crc: u64,
-    /// First chunk of the raw decoded payload stream (before CRC framing), for
-    /// offline inspection when no CRC-valid PDU is found. Capped.
+    /// The first decoded payload bytes, kept (capped) until a CRC-valid PDU
+    /// is found in them, for a look offline.
     pub raw_payload: Vec<u8>,
     pub frames: u64,
     pub blocks_ok: u64,
@@ -48,8 +67,8 @@ pub struct NarrowView {
     pub message: String,
     pub constellation: Vec<C32>,
     /// Distinct CRC-valid broadcast BCtPDUs seen so far (0xC9, incl. CRC),
-    /// deduplicated and capped. For calibrating the BulletinBoard field offset.
-    pub broadcast_pdus: Vec<Vec<u8>>,
+    /// the newest [`KEPT_PDUS`] of them. Shared, so a snapshot costs nothing.
+    pub broadcast_pdus: Arc<VecDeque<Vec<u8>>>,
     /// Decoded BulletinBoard identity (constant for a satellite/beam) and the
     /// latest frame number, from the PER decoder.
     pub rnc_id: Option<u8>,
@@ -73,317 +92,333 @@ pub struct NarrowView {
     pub avp_types: Vec<(String, u64)>,
 }
 
+/// How this carrier is to be read, once a few blocks have shown it.
+#[derive(Clone, Copy)]
+struct Setup {
+    variant: Variant,
+    inverted: bool,
+}
+
 pub struct NarrowSession {
     fe: FrontEnd,
+    /// Symbols not done with; `buf[0]` is symbol `base` of the stream.
     buf: Vec<C32>,
-    base: usize,      // absolute symbol index of buf[0]
-    next: usize,      // absolute index from which frames are undecoded
-    pending: usize,   // new symbols since last process()
-    loaded: Vec<Loaded>,     // active block variant (chosen on first lock)
-    loaded_1b: Vec<Loaded>,  // the other variant, kept until the choice is made
-    variant_chosen: bool,
-    orient: Option<(u8, bool)>,
-    stream: Vec<u8>,  // decoded block payloads, for PDU reassembly
-    frames: u64,
-    blocks_ok: u64,
-    beams: std::collections::BTreeMap<u8, Vec<(f32, f32)>>, // spot-id -> polygon
-    ret_channels: std::collections::BTreeSet<u16>,
-    status_acks: u64,
-    avp_counts: std::collections::BTreeMap<String, u64>,
-    nz_bytes: u64,  // non-zero payload bytes in decoded blocks (idle vs data)
-    tot_bytes: u64,
+    base: usize,
+    /// Frames that start before this symbol have been decoded.
+    next: usize,
+    /// New symbols since the last round.
+    pending: usize,
+    /// Tables of each [`Variant::ALL`], empty where missing.
+    tables: [Vec<LevelTables>; 2],
+    fec: Fec,
+    setup: Option<Setup>,
+    /// Rounds in a row without the UW, and without a decoded block.
+    no_sync: u32,
+    no_block: u32,
+    scan: PduScanner,
+    /// The payload's tail: what the scanner may still find a PDU in.
+    tail: Rolling,
+    seen: HashSet<Vec<u8>>,
+    sdus: BTreeMap<&'static str, u64>,
+    avps: BTreeMap<String, u64>,
+    beams: BTreeMap<u8, Vec<(f32, f32)>>,
+    channels: BTreeSet<u16>,
     view: NarrowView,
 }
 
 impl NarrowSession {
     pub fn new(fs_in: f64) -> Self {
-        let loaded = f80t1q_fec::load_candidates(&f80t1q_fec::Q_LEVELS); // 4B
-        let loaded_1b = f80t1q_fec::load_candidates_variant(&f80t1q_fec::Q_LEVELS, "1B");
-        let mut view = NarrowView::default();
-        if loaded.is_empty() && loaded_1b.is_empty() {
-            view.message = "need the ETSI Annex C tables (set DECSAT_BGAN_ANNEX)".into();
-        }
-        NarrowSession {
-            fe: FrontEnd::new_rs(fs_in, F80T1Q4B.rs),
+        let tables = Variant::ALL.map(f80t1q_fec::load_all);
+        let mut s = NarrowSession {
+            fe: FrontEnd::new_rs(fs_in, F80T1Q.rs),
             buf: Vec::new(),
             base: 0,
             next: 0,
             pending: 0,
-            loaded,
-            loaded_1b,
-            variant_chosen: false,
-            orient: None,
-            stream: Vec::new(),
-            beams: std::collections::BTreeMap::new(),
-            ret_channels: std::collections::BTreeSet::new(),
-            status_acks: 0,
-            avp_counts: std::collections::BTreeMap::new(),
-            nz_bytes: 0,
-            tot_bytes: 0,
-            frames: 0,
-            blocks_ok: 0,
-            view,
-        }
+            fec: Fec::default(),
+            setup: None,
+            no_sync: 0,
+            no_block: 0,
+            scan: PduScanner::new(),
+            tail: Rolling::new(),
+            seen: HashSet::new(),
+            sdus: BTreeMap::new(),
+            avps: BTreeMap::new(),
+            beams: BTreeMap::new(),
+            channels: BTreeSet::new(),
+            view: NarrowView {
+                tables_missing: tables.iter().all(Vec::is_empty),
+                ..Default::default()
+            },
+            tables,
+        };
+        s.view.message = s.message();
+        s
     }
 
     pub fn push(&mut self, iq: &[C32]) {
-        let before = self.buf.len();
-        self.fe.push(iq, &mut self.buf);
-        self.pending += self.buf.len() - before;
-        if self.pending >= PROCESS_EVERY {
-            self.pending = 0;
-            self.process();
+        // in steps, so a long block of samples does not skip a round
+        for ch in iq.chunks(16_384) {
+            let before = self.buf.len();
+            self.fe.push(ch, &mut self.buf);
+            self.pending += self.buf.len() - before;
+            if self.pending >= PROCESS_EVERY {
+                self.pending = 0;
+                self.round();
+                self.view.message = self.message();
+            }
         }
     }
 
-    fn process(&mut self) {
-        let frames = f80t1q::frame_symbols(&self.buf);
-        if frames.is_empty() {
-            return;
-        }
-        // Frame sync has locked: surface it and the detected coding level now,
-        // before FEC. FEC (blocks_ok) still needs the Annex C tables for this
-        // level, so the two states are reported separately.
-        let dominant = {
-            let mut c: std::collections::BTreeMap<&str, usize> = Default::default();
-            for f in &frames {
-                *c.entry(f.level).or_default() += 1;
-            }
-            c.into_iter().max_by_key(|(_, n)| *n).map(|(l, _)| l).unwrap_or("?")
-        };
-        self.view.sync_locked = true;
-        self.view.level = Some(dominant.to_string());
-        // Are any tables loaded for the detected level (either variant)? If the
-        // UW says L2 but no L2 tables are present, block 0 can never decode.
-        let have_level = self
-            .loaded
-            .iter()
-            .chain(self.loaded_1b.iter())
-            .any(|(t, _, _)| t.level == dominant);
-        // Without any Annex C tables we can report the lock and level but not
-        // run the FEC. Say so and stop here.
-        if self.loaded.is_empty() && self.loaded_1b.is_empty() {
-            self.view.message = format!(
-                "F80T1Q · sync locked at {dominant} · load the Annex C tables \
-                 (DECSAT_BGAN_ANNEX) to decode"
-            );
-            return;
-        }
-        // Bring the detected level to the front of each variant set, so
-        // orientation resolves on the right level's tables.
-        for set in [&mut self.loaded, &mut self.loaded_1b] {
-            if let Some(idx) = set.iter().position(|(t, _, _)| t.level == dominant) {
-                set.swap(0, idx);
-            }
-        }
-        // On the first solid lock, choose the block variant (4B/1B) AND the
-        // constellation orientation together, by the criterion that actually
-        // matters: how many CRC-valid BCtPDUs a sample yields. Agreement alone
-        // can't tell a correct decode from a rotated/inverted but
-        // self-consistent one, which is why an agreement-picked orientation was
-        // unstable. Tie-break by decoded-block count.
-        if !self.variant_chosen && frames.len() >= 4 {
-            let sample = &frames[..frames.len().min(12)];
-            // (crc_pdus, decoded_blocks, variant_idx, rot, conj)
-            let mut best = (0usize, 0usize, 0u8, 0u8, false);
-            for (which, set) in [&self.loaded, &self.loaded_1b].into_iter().enumerate() {
-                if set.is_empty() {
-                    continue;
+    /// Work through the symbols that have come in.
+    fn round(&mut self) {
+        let sync = f80t1q::find_sync(&self.buf);
+        let mut frames = Vec::new();
+        if let Some(y) = sync {
+            self.no_sync = 0;
+            self.view.sync_locked = true;
+            self.view.carrier_hz = self.fe.carrier_hz() + y.cfo_hz;
+            let mut p = y.offset;
+            while let Some(f) = f80t1q::take_frame(&self.buf, p, y.cfo_hz) {
+                // the sync may have moved a symbol or so since last time
+                if self.base + p + MOS / 8 >= self.next {
+                    self.next = self.base + p + MOS;
+                    frames.push(f);
                 }
-                for rot in 0..4u8 {
-                    for conj in [false, true] {
-                        let blocks = f80t1q_fec::decode_frames_loaded(sample, set, rot, conj);
-                        let mut stream = Vec::new();
-                        let mut dec = 0usize;
-                        for b in &blocks {
-                            if b.decoded {
-                                stream.extend_from_slice(&b.payload);
-                                dec += 1;
-                            }
-                        }
-                        let crc = f80t1q_reasm::reassemble_stream(&stream).pdus.len();
-                        if (crc, dec) > (best.0, best.1) {
-                            best = (crc, dec, which as u8, rot, conj);
-                        }
-                    }
-                }
+                p += MOS;
             }
-            self.view.sel_crc = best.0 as u64;
-            // Commit only once a sample actually decoded something; otherwise
-            // keep searching on later, larger buffers.
-            if best.1 > 0 {
-                if best.2 == 1 {
-                    std::mem::swap(&mut self.loaded, &mut self.loaded_1b);
-                }
-                self.orient = Some((best.3, best.4));
-                self.variant_chosen = true;
-            }
-        }
-        let (rot, conj) = match self.orient {
-            Some(o) => o,
-            None => return,
-        };
-        // decode only frames we have not decoded yet
-        let fresh: Vec<Frame> = frames
-            .into_iter()
-            .filter(|f| self.base + f.start >= self.next && f.start + MOS <= self.buf.len())
-            .collect();
-        if fresh.is_empty() {
-            return;
-        }
-        let last_start = self.base + fresh.last().unwrap().start;
-        // a sample constellation from the newest frame's data symbols
-        if let Some(f) = fresh.last() {
-            let d = f.data_symbols();
-            self.view.constellation = d.iter().step_by(4).take(512).copied().collect();
-        }
-        let blocks = f80t1q_fec::decode_frames_loaded(&fresh, &self.loaded, rot, conj);
-        self.frames += fresh.len() as u64;
-        for b in &blocks {
-            if b.level == dominant && b.agreement > self.view.best_agreement {
-                self.view.best_agreement = b.agreement;
-            }
-            if b.decoded {
-                self.blocks_ok += 1;
-                self.stream.extend_from_slice(&b.payload);
-                self.nz_bytes += b.payload.iter().filter(|&&x| x != 0).count() as u64;
-                self.tot_bytes += b.payload.len() as u64;
-            }
-        }
-        self.next = last_start + MOS;
-
-        // reassemble the accumulated payload into CRC-valid PDUs
-        let r = f80t1q_reasm::reassemble_stream(&self.stream);
-        // Keep a capped copy of the raw decoded stream for offline inspection
-        // when nothing reassembles (near-idle streams compress to little).
-        const RAW_CAP: usize = 65536;
-        let n = self.stream.len().min(RAW_CAP);
-        if self.view.raw_payload.len() < n {
-            self.view.raw_payload = self.stream[..n].to_vec();
-        }
-        self.view.locked = self.blocks_ok > 0;
-        self.view.frames = self.frames;
-        self.view.blocks_ok = self.blocks_ok;
-        self.view.crc_pdus = r.pdus.len() as u64;
-        self.view.broadcast = r.broadcast as u64;
-        let lvl = self.view.level.as_deref().unwrap_or("?");
-        let variant = match self.loaded.first().map(|(t, _, _)| t.fecsy) {
-            Some(2560) => "1B",
-            Some(640) => "4B",
-            _ => "?",
-        };
-        self.view.variant = Some(variant.to_string());
-        self.view.message = if self.blocks_ok == 0 && !have_level {
-            format!(
-                "F80T1Q · sync locked at {lvl}, but no Annex C tables for level {lvl} \
-                 were found — add F80T1Q{lvl}_4B (or _1B) to DECSAT_BGAN_ANNEX"
-            )
-        } else if self.blocks_ok == 0 {
-            format!(
-                "F80T1Q · sync locked at {lvl} · {} frames · 0 blocks decoded · \
-                 best FEC agreement {:.2} (accept > 0.70)",
-                self.frames, self.view.best_agreement
-            )
-        } else if self.view.crc_pdus == 0 {
-            // Blocks decode but reassembly finds no CRC-valid PDU. The non-zero
-            // payload fraction tells idle/empty (~0 %) from a decode that is
-            // wrong or not reassembling (substantial %).
-            let nz = if self.tot_bytes > 0 {
-                100.0 * self.nz_bytes as f32 / self.tot_bytes as f32
-            } else {
-                0.0
-            };
-            format!(
-                "F80T1Q-{variant} · {lvl} · {} blocks decoded · 0 CRC-valid PDUs · \
-                 payload {nz:.0}% non-zero · block-0 FEC agreement {:.2} · trial CRC={} \
-                 (agreement ~1.0 + no CRC = clean decode of non-broadcast/ciphered data; \
-                 ~0.72 = marginal/garbage)",
-                self.blocks_ok, self.view.best_agreement, self.view.sel_crc
-            )
         } else {
-            format!(
-                "F80T1Q-{variant} · {lvl} · {} frames · {} blocks decoded · {} CRC-valid BCtPDUs ({} broadcast)",
-                self.frames, self.blocks_ok, self.view.crc_pdus, self.view.broadcast
-            )
-        };
-        // keep the distinct broadcast (0xC9) PDUs for offline analysis, and
-        // decode them (SDU types + BulletinBoard identity) for the live view.
-        // `r.pdus` is the full set over the stream, so recompute counts fresh.
-        const MAX_SAVED_PDUS: usize = 4096;
-        let mut counts: std::collections::BTreeMap<&'static str, u64> = Default::default();
-        for p in &r.pdus {
-            if p.header != 0xC9 {
-                continue;
+            self.no_sync += 1;
+            self.next = self.base + self.buf.len();
+            if self.no_sync >= LOSS_ROUNDS {
+                self.view.sync_locked = false;
+                self.view.level = None;
+                self.unlock();
             }
-            if !self.view.broadcast_pdus.iter().any(|q| q == &p.bytes)
-                && self.view.broadcast_pdus.len() < MAX_SAVED_PDUS
-            {
-                self.view.broadcast_pdus.push(p.bytes.clone());
+        }
+        if !frames.is_empty() {
+            self.decode(&frames);
+        }
+        match sync {
+            // Put the carrier in the middle of the matched filter. The symbols
+            // in hand were taken at the old setting: they go.
+            Some(y) if y.cfo_hz.abs() > RETUNE_HZ => {
+                self.fe.set_carrier_hz(self.fe.carrier_hz() + y.cfo_hz);
+                self.base += self.buf.len();
+                self.buf.clear();
+                self.next = self.base;
             }
-            if let Some(sdus) = crate::bctpdu_per::decode_pdu(&p.bytes) {
-                for s in &sdus {
-                    *counts.entry(s.kind.name()).or_default() += 1;
-                    if s.kind == crate::bctpdu_per::SduType::BulletinBoard && s.long {
-                        if let Some(bb) = crate::bctpdu_per::decode_bulletin(&s.payload) {
-                            self.view.rnc_id = Some(bb.rnc_id);
-                            self.view.net_ver = Some(bb.net_ver);
-                            self.view.spot_beam_id = bb.spot_beam_id;
-                            self.view.frame_no = Some(bb.frame_no);
-                        }
+            _ => {
+                let from = self.next.saturating_sub(SYNC_MARGIN).max(self.base);
+                self.buf.drain(..(from - self.base).min(self.buf.len()));
+                self.base = from;
+            }
+        }
+    }
+
+    fn unlock(&mut self) {
+        self.setup = None;
+        self.no_block = 0;
+        self.view.locked = false;
+        self.view.variant = None;
+    }
+
+    fn tables_of(&self, v: Variant) -> &[LevelTables] {
+        &self.tables[usize::from(v != Variant::ALL[0])]
+    }
+
+    /// Which block division, and is the spectrum the right way up? A frame's
+    /// first block has the UW's level, so each of the four answers costs one
+    /// decode a frame, and only the right one gives blocks that pass.
+    fn settle(&mut self, frames: &[Frame]) -> Option<Setup> {
+        let mut best = (SETTLE_BLOCKS - 1, None);
+        let mut fec = std::mem::take(&mut self.fec);
+        for variant in Variant::ALL {
+            for inverted in [false, true] {
+                let mut ok = 0;
+                for f in frames {
+                    let Some(t) = self.tables_of(variant).iter().find(|t| t.level == f.level)
+                    else {
+                        continue;
+                    };
+                    let d = f.data_symbols(inverted);
+                    if let Some(o) = fec.block(&d[..t.fecsy], t) {
+                        ok += usize::from(o.decoded);
+                        self.view.best_agreement = self.view.best_agreement.max(o.agreement);
                     }
-                    if s.kind == crate::bctpdu_per::SduType::SpotBeamMap && s.long {
-                        if let Some(bms) = crate::bctpdu_per::decode_spot_beam_map(&s.payload) {
-                            for b in bms {
-                                self.beams.insert(b.id, b.vertices);
-                            }
-                        }
+                }
+                if ok > best.0 {
+                    best = (ok, Some(Setup { variant, inverted }));
+                }
+            }
+        }
+        self.fec = fec;
+        best.1
+    }
+
+    fn decode(&mut self, frames: &[Frame]) {
+        self.view.frames += frames.len() as u64;
+        self.view.esn0_db = frames.iter().map(|f| f.esn0_db).sum::<f32>() / frames.len() as f32;
+        let count = |l: &str| frames.iter().filter(|f| f.level == l).count();
+        self.view.level = f80t1q::Q_LEVELS
+            .iter()
+            .max_by_key(|l| count(l))
+            .map(|l| l.to_string());
+        self.view.best_agreement = 0.0;
+        if self.setup.is_none() {
+            self.setup = self.settle(frames);
+        }
+        let inverted = self.setup.is_some_and(|s| s.inverted);
+        if let Some(f) = frames.last() {
+            self.view.constellation = f.data_symbols(inverted);
+        }
+        let Some(setup) = self.setup else { return };
+
+        let which = usize::from(setup.variant != Variant::ALL[0]);
+        let mut ok = 0u64;
+        for f in frames {
+            for b in self.fec.frame(f, &self.tables[which], inverted) {
+                self.view.best_agreement = self.view.best_agreement.max(b.agreement);
+                if b.decoded {
+                    ok += 1;
+                    self.take_block(&b);
+                }
+            }
+        }
+        self.view.blocks_ok += ok;
+        self.view.locked = true;
+        self.view.variant = Some(setup.variant.name().into());
+        self.no_block = if ok > 0 { 0 } else { self.no_block + 1 };
+        if self.no_block >= LOSS_ROUNDS {
+            self.unlock();
+        }
+        self.view.sdu_counts = self.sdus.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        self.view.avp_types = self.avps.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        self.view.beam_map = self.beams.iter().map(|(k, v)| (*k, v.clone())).collect();
+        self.view.ret_channels = self.channels.iter().copied().collect();
+    }
+
+    /// One block's payload: look for the PDUs it completes.
+    fn take_block(&mut self, b: &BlockOut) {
+        if self.view.crc_pdus == 0 {
+            let room = RAW_CAP.saturating_sub(self.view.raw_payload.len());
+            let n = room.min(b.payload.len());
+            self.view.raw_payload.extend_from_slice(&b.payload[..n]);
+        }
+        self.tail.push(&b.payload);
+        for (at, len) in self.scan.push(&b.payload) {
+            let i = at - self.tail.base();
+            let pdu = self.tail.data()[i..i + len].to_vec();
+            self.take_pdu(pdu);
+        }
+        // the scanner leaves a place undecided for at most MAX_PDU bytes
+        self.tail
+            .trim_before(self.tail.end().saturating_sub(MAX_PDU));
+    }
+
+    /// One CRC-valid PDU, counted once.
+    fn take_pdu(&mut self, pdu: Vec<u8>) {
+        let v = &mut self.view;
+        v.crc_pdus += 1;
+        v.raw_payload = Vec::new();
+        if pdu[0] != 0xC9 {
+            return;
+        }
+        v.broadcast += 1;
+        for s in per::decode_pdu(&pdu).unwrap_or_default() {
+            *self.sdus.entry(s.kind.name()).or_default() += 1;
+            match s.kind {
+                SduType::BulletinBoard if s.long => {
+                    if let Some(bb) = per::decode_bulletin(&s.payload) {
+                        v.rnc_id = Some(bb.rnc_id);
+                        v.net_ver = Some(bb.net_ver);
+                        v.spot_beam_id = bb.spot_beam_id;
+                        v.frame_no = Some(bb.frame_no);
                     }
-                    if s.kind == crate::bctpdu_per::SduType::ReturnSchedule {
-                        if let Some(rc) = crate::bctpdu_per::decode_return_schedule(&s.payload) {
-                            self.ret_channels.insert(rc.channel_index);
-                        }
+                }
+                SduType::SpotBeamMap if s.long => {
+                    for b in per::decode_spot_beam_map(&s.payload).unwrap_or_default() {
+                        self.beams.insert(b.id, b.vertices);
                     }
-                    if s.kind == crate::bctpdu_per::SduType::StatusAckList {
-                        if let Some(acks) = crate::bctpdu_per::decode_status_ack_list(&s.payload) {
-                            self.status_acks += acks.len() as u64;
-                        }
+                }
+                SduType::ReturnSchedule => {
+                    if let Some(rc) = per::decode_return_schedule(&s.payload) {
+                        self.channels.insert(rc.channel_index);
                     }
-                    if s.kind == crate::bctpdu_per::SduType::AvpList {
-                        if let Some(avps) = crate::bctpdu_per::decode_avp_list(&s.payload) {
-                            for a in avps {
-                                let name = a.name().map(|n| n.to_string())
-                                    .unwrap_or_else(|| format!("avp-{}-len{}", a.atype, a.len()));
-                                *self.avp_counts.entry(name).or_insert(0) += 1;
-                            }
-                        }
+                }
+                SduType::StatusAckList => {
+                    let n = per::decode_status_ack_list(&s.payload).map_or(0, |a| a.len());
+                    v.status_acks += n as u64;
+                }
+                SduType::AvpList => {
+                    for a in per::decode_avp_list(&s.payload).unwrap_or_default() {
+                        let name = match a.name() {
+                            Some(n) => n.to_string(),
+                            None => format!("avp-{}-len{}", a.atype, a.len()),
+                        };
+                        *self.avps.entry(name).or_default() += 1;
                     }
-                    if s.kind == crate::bctpdu_per::SduType::SystemInfoIndex {
-                        if let Some(si) = crate::bctpdu_per::decode_system_info_index(&s.payload) {
-                            self.view.sysinfo_parts = si.parts_present;
-                            self.view.sysinfo_elements = si.elements.iter().map(|e| {
-                                let v = match e.instances {
-                                    Some(i) => format!("v{} i{}", e.version, i),
+                }
+                SduType::SystemInfoIndex => {
+                    if let Some(si) = per::decode_system_info_index(&s.payload) {
+                        v.sysinfo_parts = si.parts_present;
+                        v.sysinfo_elements = si
+                            .elements
+                            .iter()
+                            .map(|e| {
+                                let ver = match e.instances {
+                                    Some(i) => format!("v{} i{i}", e.version),
                                     None => format!("v{}", e.version),
                                 };
-                                (e.name.to_string(), v)
-                            }).collect();
-                        }
+                                (e.name.to_string(), ver)
+                            })
+                            .collect();
                     }
                 }
+                _ => {}
             }
         }
-        self.view.sdu_counts = counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        self.view.beam_map = self.beams.iter().map(|(k, v)| (*k, v.clone())).collect();
-        self.view.ret_channels = self.ret_channels.iter().copied().collect();
-        self.view.status_acks = self.status_acks;
-        self.view.avp_types = self.avp_counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
-
-        // trim decoded symbols, keeping a margin before `next`
-        let keep_from = (self.next.saturating_sub(SYNC_MARGIN)).saturating_sub(self.base);
-        if keep_from > 0 && keep_from <= self.buf.len() {
-            self.buf.drain(..keep_from);
-            self.base += keep_from;
+        if self.seen.insert(pdu.clone()) {
+            let kept = Arc::make_mut(&mut v.broadcast_pdus);
+            kept.push_back(pdu);
+            if kept.len() > KEPT_PDUS
+                && let Some(old) = kept.pop_front()
+            {
+                self.seen.remove(&old);
+            }
         }
+    }
+
+    fn message(&self) -> String {
+        let v = &self.view;
+        let level = v.level.as_deref().unwrap_or("?");
+        if v.tables_missing {
+            let sync = if v.sync_locked {
+                format!("sync at {level}, but ")
+            } else {
+                String::new()
+            };
+            return format!(
+                "{sync}ETSI Annex C tables not found: put them beside DecSAT or set DECSAT_BGAN_ANNEX"
+            );
+        }
+        if !v.sync_locked {
+            return "searching for an F80T1Q carrier…".into();
+        }
+        if !v.locked {
+            return format!(
+                "sync at {level}, no block decoded: Es/N0 {:.1} dB, best FEC agreement {:.2} (0.50 is chance)",
+                v.esn0_db, v.best_agreement
+            );
+        }
+        format!(
+            "F80T1Q-{} at {level}: {} frames, {} blocks, {} CRC-valid BCtPDUs ({} broadcast)",
+            v.variant.as_deref().unwrap_or("?"),
+            v.frames,
+            v.blocks_ok,
+            v.crc_pdus,
+            v.broadcast
+        )
     }
 
     pub fn locked(&self) -> bool {
@@ -392,5 +427,11 @@ impl NarrowSession {
 
     pub fn view(&self) -> NarrowView {
         self.view.clone()
+    }
+
+    /// Symbols and payload bytes held, for the tests.
+    #[doc(hidden)]
+    pub fn held(&self) -> (usize, usize) {
+        (self.buf.len(), self.tail.data().len())
     }
 }

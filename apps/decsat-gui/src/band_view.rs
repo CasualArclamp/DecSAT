@@ -486,10 +486,13 @@ pub fn badge(s: &VfoSettings, st: Option<&VfoStatus>) -> String {
             _ => "BGAN searching".into(),
         },
         DecoderKind::BganNarrow => match &st.bgan_narrow {
-			Some(b) if b.blocks_ok > 0 => {format!("BGAN-N · {} blk · {} PDU", b.blocks_ok, b.crc_pdus)}
-			Some(b) if b.locked => "BGAN-N sync".into(),
-			_ => "BGAN-N searching".into(),
-		},
+            Some(b) if b.blocks_ok > 0 => {
+                format!("BGAN-N · {} blk · {} PDU", b.blocks_ok, b.crc_pdus)
+            }
+            Some(b) if b.tables_missing => "BGAN-N: no ETSI tables".into(),
+            Some(b) if b.sync_locked => "BGAN-N sync".into(),
+            _ => "BGAN-N searching".into(),
+        },
         DecoderKind::PskSymbols => match &st.carrier {
             Some(c) => {
                 let lock = if c.locked { "LOCK" } else { "no lock" };

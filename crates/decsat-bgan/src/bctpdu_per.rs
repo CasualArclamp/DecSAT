@@ -8,10 +8,10 @@
 //!   present=1, addr-type=00 broadcast, comsig-or-ext-addr=1, com-sig-type=001
 //!   information) then a length octet.
 //! - then a list of `BCtSDU`, each byte-aligned:
-//!     short: 1 octet = follows(1) ext-length(0) s-type(3) s-length(3);
-//!            payload = s-length+1 octets.
-//!     long:  2 octets = follows(1) ext-length(1) sdu-type(6) length(8);
-//!            payload = length+1 octets.
+//!   short: 1 octet = follows(1) ext-length(0) s-type(3) s-length(3);
+//!   payload = s-length+1 octets;
+//!   long: 2 octets = follows(1) ext-length(1) sdu-type(6) length(8);
+//!   payload = length+1 octets.
 //!   the list ends when `follows` is 0.
 //! - 2-octet CRC-16/X.25 (already verified by the reassembler).
 //!
@@ -182,7 +182,11 @@ pub fn decode_bulletin(pay: &[u8]) -> Option<Bulletin> {
         spot_beam_present: sb,
         f_bearer: bits(pay, 25, 3) as u8,
         bct_id: bits(pay, 28, 4) as u8,
-        spot_beam_id: if sb { Some(bits(pay, 32, 8) as u8) } else { None },
+        spot_beam_id: if sb {
+            Some(bits(pay, 32, 8) as u8)
+        } else {
+            None
+        },
         avps: Vec::new(),
     };
     // bb-avp-list: byte-aligned after the fixed fields, runs to end of payload.
@@ -225,9 +229,10 @@ pub fn decode_spot_beam_map(pay: &[u8]) -> Option<Vec<SpotBeam>> {
             return None;
         }
         let vertices = (0..nv)
-            .map(|k| {
+            .filter_map(|k| {
                 let v = ((pay[q + 2 * k] as u32) << 8) | pay[q + 2 * k + 1] as u32;
-                ((v / 360) as f32 - 90.0, (v % 360) as f32 - 180.0)
+                // None for the reserved values (clause 5.4.10.3.4)
+                crate::layers::beams::vertex(v).map(|(lat, lon)| (lat as f32, lon as f32))
             })
             .collect();
         q += 2 * nv;
@@ -248,14 +253,19 @@ pub struct StatusAck {
 /// 16-bit word seq(4) | tbcn-id(12). The element count is implicit in the
 /// payload length, so the payload must be an even number of octets.
 pub fn decode_status_ack_list(pay: &[u8]) -> Option<Vec<StatusAck>> {
-    if pay.is_empty() || pay.len() % 2 != 0 {
+    if pay.is_empty() || !pay.len().is_multiple_of(2) {
         return None;
     }
     Some(
-        pay.chunks_exact(2)
+        pay.as_chunks::<2>()
+            .0
+            .iter()
             .map(|w| {
                 let v = ((w[0] as u16) << 8) | w[1] as u16;
-                StatusAck { seq: (v >> 12) as u8, tbcn: v & 0x0FFF }
+                StatusAck {
+                    seq: (v >> 12) as u8,
+                    tbcn: v & 0x0FFF,
+                }
             })
             .collect(),
     )
@@ -265,8 +275,8 @@ pub fn decode_status_ack_list(pay: &[u8]) -> Option<Vec<StatusAck>> {
 /// 5-bit compact type and its value octets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Avp {
-    pub atype: u8,       // 5-bit broadcast AVP type
-    pub value: Vec<u8>,  // 1..8 octets
+    pub atype: u8,      // 5-bit broadcast AVP type
+    pub value: Vec<u8>, // 1..8 octets
 }
 
 impl Avp {
@@ -394,7 +404,10 @@ pub fn decode_avp_list(pay: &[u8]) -> Option<Vec<Avp>> {
         if q + len > pay.len() {
             return None;
         }
-        out.push(Avp { atype, value: pay[q..q + len].to_vec() });
+        out.push(Avp {
+            atype,
+            value: pay[q..q + len].to_vec(),
+        });
         q += len;
     }
     Some(out)
@@ -406,12 +419,12 @@ pub fn decode_avp_list(pay: &[u8]) -> Option<Vec<Avp>> {
 /// so they are left unparsed; everything up to the slot plans is decoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReturnSchedule {
-    pub offset: u8,            // 0 => 0 Hz, 1 => +1.25 kHz
-    pub channel_index: u16,    // 0..32767
+    pub offset: u8,         // 0 => 0 Hz, 1 => +1.25 kHz
+    pub channel_index: u16, // 0..32767
     pub res_plan_included: bool,
     pub r_bearer_type: Option<u8>, // ReturnBearerTypeShort, if included
     pub spot_beam_id: Option<u8>,
-    pub slot_plans: Vec<u8>,   // each 0..15, see Figure 5.47
+    pub slot_plans: Vec<u8>, // each 0..15, see Figure 5.47
 }
 
 impl ReturnSchedule {
@@ -440,7 +453,14 @@ pub fn decode_return_schedule(pay: &[u8]) -> Option<ReturnSchedule> {
     for _ in 0..n_slot_plans {
         slot_plans.push(r.bits(4)? as u8);
     }
-    Some(ReturnSchedule { offset, channel_index, res_plan_included, r_bearer_type, spot_beam_id, slot_plans })
+    Some(ReturnSchedule {
+        offset,
+        channel_index,
+        res_plan_included,
+        r_bearer_type,
+        spot_beam_id,
+        slot_plans,
+    })
 }
 
 /// MSB-first bit reader over a byte slice, for the bit-packed PER fields.
@@ -480,28 +500,50 @@ pub struct SysInfoElement {
 /// catalogue of System Information the RNC broadcasts on this forward bearer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SysInfoIndex {
-    pub parts_present: Vec<u8>,          // 1-based part numbers
+    pub parts_present: Vec<u8>, // 1-based part numbers
     pub elements: Vec<SysInfoElement>,
 }
 
 // Element names per index part (bit 0 = MSB). "" marks a reserved bit.
 const SII_PART1: [&str; 8] = [
-    "primary-bearer", "spot-beam-map", "gps-ephemeris", "plmn-info",
-    "satellite-location", "satellite-state-vectors", "utc-date-and-time",
+    "primary-bearer",
+    "spot-beam-map",
+    "gps-ephemeris",
+    "plmn-info",
+    "satellite-location",
+    "satellite-state-vectors",
+    "utc-date-and-time",
     "timing-correction-update-interval",
 ];
 const SII_PART2: [&str; 8] = [
-    "common-signalling-retry", "max-delay-and-delay-range", "randomising-control",
-    "access-control", "initial-random-access-burst", "gps-policy-info",
-    "nas-system-information", "return-bearer-type",
+    "common-signalling-retry",
+    "max-delay-and-delay-range",
+    "randomising-control",
+    "access-control",
+    "initial-random-access-burst",
+    "gps-policy-info",
+    "nas-system-information",
+    "return-bearer-type",
 ];
 const SII_PART3: [&str; 8] = [
-    "beam-info", "subband-cf-offsets", "forward-bearer-table", "bearer-tables",
-    "randomised-initial-access-delay", "intermod-test-info", "", "",
+    "beam-info",
+    "subband-cf-offsets",
+    "forward-bearer-table",
+    "bearer-tables",
+    "randomised-initial-access-delay",
+    "intermod-test-info",
+    "",
+    "",
 ];
 const SII_PART4: [&str; 8] = [
-    "subband-cf-offset-change", "initial-reference-level", "leap-second",
-    "", "", "", "", "",
+    "subband-cf-offset-change",
+    "initial-reference-level",
+    "leap-second",
+    "",
+    "",
+    "",
+    "",
+    "",
 ];
 
 // Index-element encoding per name: 1 = Type1 (version+instances, 2 octets),
@@ -510,8 +552,9 @@ const SII_PART4: [&str; 8] = [
 fn sii_elem_type(name: &str) -> u8 {
     match name {
         "primary-bearer" | "gps-ephemeris" | "bearer-tables" => 1,
-        "plmn-info" | "satellite-location" | "forward-bearer-table"
-        | "initial-reference-level" => 2,
+        "plmn-info" | "satellite-location" | "forward-bearer-table" | "initial-reference-level" => {
+            2
+        }
         "satellite-state-vectors" | "utc-date-and-time" => 0,
         _ => 3,
     }
@@ -521,7 +564,10 @@ fn sii_elem_type(name: &str) -> u8 {
 /// bitmap, then each present part's element bitmap and its index elements.
 pub fn decode_system_info_index(pay: &[u8]) -> Option<SysInfoIndex> {
     let present = *pay.first()?;
-    let parts: Vec<u8> = (0..8).filter(|i| present & (0x80 >> i) != 0).map(|i| i + 1).collect();
+    let parts: Vec<u8> = (0..8)
+        .filter(|i| present & (0x80 >> i) != 0)
+        .map(|i| i + 1)
+        .collect();
     let mut q = 1;
     let mut elements = Vec::new();
     for &part in &parts {
@@ -557,11 +603,18 @@ pub fn decode_system_info_index(pay: &[u8]) -> Option<SysInfoIndex> {
                     (v, None)
                 }
             };
-            elements.push(SysInfoElement { name, version, instances });
+            elements.push(SysInfoElement {
+                name,
+                version,
+                instances,
+            });
         }
     }
     if q == pay.len() {
-        Some(SysInfoIndex { parts_present: parts, elements })
+        Some(SysInfoIndex {
+            parts_present: parts,
+            elements,
+        })
     } else {
         None
     }
@@ -583,10 +636,19 @@ mod tests {
     fn decodes_status_ack_list() {
         // Real capture: f8e808e8 -> two acks, seq 15/0, both tbcn 0x8E8.
         let a = decode_status_ack_list(&[0xf8, 0xe8, 0x08, 0xe8]).unwrap();
-        assert_eq!(a, vec![
-            StatusAck { seq: 15, tbcn: 0x8E8 },
-            StatusAck { seq: 0, tbcn: 0x8E8 },
-        ]);
+        assert_eq!(
+            a,
+            vec![
+                StatusAck {
+                    seq: 15,
+                    tbcn: 0x8E8
+                },
+                StatusAck {
+                    seq: 0,
+                    tbcn: 0x8E8
+                },
+            ]
+        );
         // Odd length is rejected (framing error).
         assert!(decode_status_ack_list(&[0x01, 0x02, 0x03]).is_none());
     }
@@ -595,12 +657,21 @@ mod tests {
     fn decodes_avp_list_exact_walk() {
         // Real capture (7,0): tag 0x91 = type 18, len 2, value 203e.
         let a = decode_avp_list(&[0x91, 0x20, 0x3e]).unwrap();
-        assert_eq!(a, vec![Avp { atype: 18, value: vec![0x20, 0x3e] }]);
+        assert_eq!(
+            a,
+            vec![Avp {
+                atype: 18,
+                value: vec![0x20, 0x3e]
+            }]
+        );
         // Real capture (7,1) long walks to exactly 13 octets, 4 AVPs.
         let p = hex("ab733cea601000b108af21010d");
         let a = decode_avp_list(&p).unwrap();
         assert_eq!(a.len(), 4);
-        assert_eq!(a.iter().map(|v| v.atype).collect::<Vec<_>>(), vec![21, 2, 22, 4]);
+        assert_eq!(
+            a.iter().map(|v| v.atype).collect::<Vec<_>>(),
+            vec![21, 2, 22, 4]
+        );
         // A truncated value makes the walk fail rather than over-read.
         assert!(decode_avp_list(&[0x91, 0x20]).is_none());
     }
@@ -614,7 +685,12 @@ mod tests {
         assert_eq!(r.slot_plans, vec![15]);
         assert!(!r.res_plan_included && r.r_bearer_type.is_none());
         assert!((r.frequency_mhz() - 1631.4125).abs() < 1e-6);
-        assert_eq!(decode_return_schedule(&hex("1f270f")).unwrap().channel_index, 7975);
+        assert_eq!(
+            decode_return_schedule(&hex("1f270f"))
+                .unwrap()
+                .channel_index,
+            7975
+        );
     }
 
     #[test]
@@ -634,21 +710,49 @@ mod tests {
         assert_eq!(s.parts_present, vec![1, 2, 3]);
         // Part one: spot-beam-map v229, plmn-info v1 i1, satellite-state-vectors
         // (no element), timing-correction-update-interval v7.
-        assert_eq!(s.elements[0], SysInfoElement { name: "spot-beam-map", version: 229, instances: None });
-        assert_eq!(s.elements[1], SysInfoElement { name: "plmn-info", version: 1, instances: Some(1) });
-        assert!(s.elements.iter().any(|e| e.name == "satellite-state-vectors" && e.version == 0));
-        assert_eq!(s.elements.last().unwrap(), &SysInfoElement { name: "beam-info", version: 1, instances: None });
+        assert_eq!(
+            s.elements[0],
+            SysInfoElement {
+                name: "spot-beam-map",
+                version: 229,
+                instances: None
+            }
+        );
+        assert_eq!(
+            s.elements[1],
+            SysInfoElement {
+                name: "plmn-info",
+                version: 1,
+                instances: Some(1)
+            }
+        );
+        assert!(
+            s.elements
+                .iter()
+                .any(|e| e.name == "satellite-state-vectors" && e.version == 0)
+        );
+        assert_eq!(
+            s.elements.last().unwrap(),
+            &SysInfoElement {
+                name: "beam-info",
+                version: 1,
+                instances: None
+            }
+        );
     }
 
     fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     #[test]
     fn walks_a_real_broadcast_pdu() {
         // c9 2e 48 2b ... spot-beam-map(8) long, length 0x2b+1=44 octets, then CRC
         let mut pdu = vec![0xC9, 0x2e, 0x48, 0x2b];
-        pdu.extend(std::iter::repeat(0u8).take(44));
+        pdu.extend(std::iter::repeat_n(0u8, 44));
         pdu.extend_from_slice(&[0x12, 0x34]); // CRC placeholder
         let sdus = decode_pdu(&pdu).expect("walk");
         assert_eq!(sdus.len(), 1);

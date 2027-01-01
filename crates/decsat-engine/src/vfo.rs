@@ -110,9 +110,10 @@ pub enum DecoderKind {
     /// of ten coding levels, then the bearer-control, IP and payload layers.
     /// Needs the free ETSI Annex C tables (see [`decsat_bgan::tables`]).
     Bgan,
-    /// Inmarsat BGAN narrow forward bearer (F80T1Q4B): QPSK, 33.6 kBd, ~42 kHz,
-    /// turbo rate 1/3..0.87, 4 blocks/frame. Signalling channel (BulletinBoard).
-    BganNarrow,   
+    /// Inmarsat BGAN narrow forward bearer (F80T1Q-4B): QPSK, 33.6 kBd, ~42 kHz,
+    /// turbo rate 0.34 to 0.87, four blocks a frame; the signalling in its
+    /// bearer control PDUs. Needs the ETSI tables too.
+    BganNarrow,
     /// Inmarsat Classic Aero (DecAero's receiver, [`crate::aero`]): the
     /// channel named by itself — P at 600, 1200 or 10500 bit/s, R and T
     /// bursts, C voice at 8400 or 21000 bit/s — then its signalling, ACARS
@@ -225,7 +226,9 @@ impl DecoderKind {
             }
             DecoderKind::BarkerTdm => "Barker-11 spread BPSK (15.15 kBd TDM) → frames, data blocks",
             DecoderKind::Bgan => "Inmarsat BGAN forward (16-QAM turbo) → payload, IP, findings",
-            DecoderKind::BganNarrow => "Inmarsat BGAN narrow  forward (F80T1Q4B QPSK turbo) → signalling BCtPDUs",
+            DecoderKind::BganNarrow => {
+                "Inmarsat BGAN narrow forward (QPSK turbo) → bearer control signalling"
+            }
             DecoderKind::Aero => "Inmarsat Aero (P, R/T, C) → ACARS, ADS-C, voice",
             DecoderKind::Gmr2 => {
                 "Inmarsat GMR-2+ (IsatPhone) 50 kHz carrier → sync, System Information"
@@ -399,6 +402,7 @@ impl DecoderKind {
                 | DecoderKind::HsBeacon
                 | DecoderKind::BarkerTdm
                 | DecoderKind::Bgan
+                | DecoderKind::BganNarrow
                 | DecoderKind::Aero
                 | DecoderKind::Gmr2
                 | DecoderKind::Stdc
@@ -525,7 +529,6 @@ impl DecoderKind {
         match self {
             DecoderKind::IqRecord | DecoderKind::Spectrum => mode != SignalMode::Analog,
             DecoderKind::Tdma | DecoderKind::ReturnPool => mode == SignalMode::Tdma,
-            DecoderKind::BganNarrow => matches!(mode, SignalMode::Scpc),
             DecoderKind::Am
             | DecoderKind::Nfm
             | DecoderKind::Wfm
@@ -832,6 +835,7 @@ pub struct VfoStatus {
     pub barker: Option<decsat_modem::barker::BarkerView>,
     /// Inmarsat BGAN forward link: lock, blocks, payload, findings.
     pub bgan: Option<decsat_bgan::session::BganView>,
+    /// Inmarsat BGAN narrow forward bearer: lock, blocks, signalling.
     pub bgan_narrow: Option<decsat_bgan::session_narrow::NarrowView>,
     /// Inmarsat Classic Aero: the channel, its figures and what it carried.
     pub aero: Option<crate::aero::AeroView>,
@@ -1257,6 +1261,7 @@ enum Decoder {
     },
     /// An Inmarsat BGAN forward carrier: the whole receiver and its recording.
     Bgan(Box<decsat_bgan::session::BganSession>),
+    /// Its narrow sibling, F80T1Q.
     BganNarrow(Box<decsat_bgan::session_narrow::NarrowSession>),
     /// Inmarsat Classic Aero: DecAero's channel worker on the baseband.
     Aero(Box<crate::aero::AeroSession>),
@@ -1683,7 +1688,9 @@ impl Worker {
             DecoderKind::Bgan => Decoder::Bgan(Box::new(decsat_bgan::session::BganSession::new(
                 ddc.out_rate(),
             ))),
-            DecoderKind::BganNarrow => Decoder::BganNarrow(Box::new(decsat_bgan::session_narrow::NarrowSession::new(ddc.out_rate()))),
+            DecoderKind::BganNarrow => Decoder::BganNarrow(Box::new(
+                decsat_bgan::session_narrow::NarrowSession::new(ddc.out_rate()),
+            )),
             DecoderKind::Gmr2 => {
                 Decoder::Gmr2(Box::new(crate::gmr2::Gmr2Session::new(ddc.out_rate())))
             }
@@ -3127,12 +3134,22 @@ impl Worker {
                 v.skipped_s = self.bgan_skipped_s;
                 v.overflow_s = self.bgan_overflow_s;
                 st.bgan = Some(v);
-			}
-			Decoder::BganNarrow(b) => {
-				let v = b.view();
-				st.scatter = v.constellation.clone();
-				st.bgan_narrow = Some(v);
-			}
+            }
+            Decoder::BganNarrow(b) => {
+                let v = b.view();
+                st.message = if self.ddc.out_rate() < 42_000.0 {
+                    format!(
+                        "VFO too narrow ({:.0} kHz of IQ): the carrier is 42 kHz wide, widen it to 60 kHz",
+                        self.ddc.out_rate() / 1e3
+                    )
+                } else {
+                    v.message.clone()
+                };
+                st.scatter = v.constellation.clone();
+                st.frames = v.frames;
+                st.symbol_rate = Some(decsat_bgan::f80t1q::F80T1Q.rs);
+                st.bgan_narrow = Some(v);
+            }
             Decoder::Beacon { rx, files } => {
                 let v = rx.view();
                 st.progress = if rx.progress() < 1.0 {

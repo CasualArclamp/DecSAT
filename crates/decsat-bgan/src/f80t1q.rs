@@ -1,209 +1,286 @@
-// made for the narrow Inmarsat forward bearer (F80T1Q4B)
-//! F80T1Q-4B front end + framing: QPSK, 33.6 kBd, ~42 kHz, 80 ms frames.
+// made for the narrow Inmarsat forward bearer (F80T1Q-1B / -4B) by Sinager;
+// frame sync and phase reworked by CasualArclamp
+//! F80T1Q framing: QPSK, 33.6 kBd, ~42 kHz, 80 ms frames (ETSI TS 102 744-2-1,
+//! Table 5.10). The sibling of the wide bearer F80T4.5X-8B (16-QAM, 151.2 kBd,
+//! 8 blocks) that the rest of this crate receives.
 //!
-//! ETSI TS 102 744-2-1 (Family SL / Inmarsat IAI-2), Table 5.10 narrow row.
-//! The existing `decsat-bgan` targets the wide bearer F80T4.5X-8B (16-QAM,
-//! 151.2 kBd, 8 blocks). This module is the 33.6 kBd QPSK sibling. Its job,
-//! for now, is to LOCK the signal and emit the symbols with the right framing
-//! (UW, pilots, 4x640 data blocks); the turbo/scrambler stage can reuse the
-//! wide bearer's `turbo.rs`/`frame.rs` once the Annex-C tables for this
-//! bearer are supplied.
+//! ```text
+//! IQ -> FrontEnd (4 sps, carrier NCO, RRC, AGC, Gardner) -> symbols
+//!    -> differential UW search folded over the frames, all nine levels
+//!    -> carrier offset from the UW, per frame level from the UW
+//!    -> per frame phase: UW, then a linear fit through the 88 pilots
+//! ```
 //!
-//! Validated against a real 16 s capture (VFO 1532.1233 MHz, 113778 S/s):
-//! UW = L8, 203/204 frames locked, clean 4-point QPSK, CFO 84 Hz, 28.8 ppm.
-//!
-//! Chain (reuses `frontend::FrontEnd`, which must expose `new_rs(fs_in, rs)`):
-//!   IQ -> resample 4 sps -> carrier NCO -> RRC -> AGC -> Gardner -> symbols
-//!      -> folded differential UW search (BPSK on the I=Q diagonal)
-//!      -> per-frame derotate (UW phase + 11-pilot linear-phase fit)
+//! The data, the UW and the pilots share one QPSK constellation, whose points
+//! lie on the diagonals (Figure 5.7). The UW uses two of them, 00 (+,+) for a
+//! 0 and 11 (-,-) for a 1 (Figure 5.16), and a pilot is the upper right one
+//! (clause 5.3.5). So the UW settles the phase fully: no rotation is left to
+//! guess, and only a spectrum turned over on its way here has to be tried
+//! (see [`Frame::data_symbols`]).
 
-use crate::frame::C32;
+use crate::frame::{self, C32};
 use crate::frontend::FrontEnd;
-use num_complex::Complex32;
+use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
-/// Table 5.10, narrow bearer. 40 + 88 + 2560 = 2688 = 80 ms * 33.6 kBd;
-/// 88 pilots each after 29 data symbols, then 8 trailing data; 4 x 640 data.
+/// Table 5.10, both F80T1Q rows. 40 + 88 + 2560 = 2688 = 80 ms * 33.6 kBd;
+/// 88 pilots each after 29 data symbols, then 8 trailing data symbols.
 pub struct NarrowBearer {
     pub rs: f64,
     pub mos: usize,
     pub uw_syms: usize,
     pub pilots: usize,
     pub data_gap: usize,
-    pub nblocks: usize,
-    pub block_syms: usize,
 }
-pub const F80T1Q4B: NarrowBearer = NarrowBearer {
+pub const F80T1Q: NarrowBearer = NarrowBearer {
     rs: 33_600.0,
     mos: 2688,
     uw_syms: 40,
     pilots: 88,
     data_gap: 29,
-    nblocks: 4,
-    block_syms: 640,
 };
-pub const ROLLOFF: f64 = 0.25;
-/// VFO bandwidth for this bearer: 33.6 kBd x (1 + rolloff) is ~42 kHz, with
-/// margin. Compare the wide bearer's `spec::BGAN_VFO_BW` of 240 kHz.
+/// Data symbols in a frame: one block (1B) or four of 640 (4B).
+pub const DATA_SYMS: usize = F80T1Q.mos - F80T1Q.uw_syms - F80T1Q.pilots;
+/// VFO bandwidth for this bearer: 33.6 kBd x 1.25 is 42 kHz, with margin.
+/// Compare the wide bearer's `spec::BGAN_VFO_BW` of 240 kHz.
 pub const F80T1Q_VFO_BW: f64 = 60_000.0;
 
-/// The 40-bit unique words, MSB first (spec::unique_word_hex), as used by the
-/// QPSK bearer too: on the I=Q diagonal a bit is one of two antipodal points,
-/// so the UW reads as BPSK and is found differentially (carrier-blind).
-const UW_HEX: [(&str, u64); 15] = [
-    ("L8", 0xE4564ADABD), ("L7", 0xBED8B3EAD2), ("L6", 0xF2F5F496A6), ("L5", 0xC91136428A),
-    ("L4", 0xF9A42BB1AB), ("L3", 0xD4E357299C), ("L2", 0x4CB9D9D174), ("L1", 0x6AAF7A6E4E),
-    ("R", 0xC240E96587), ("H1", 0x514BB8BA62), ("H2", 0xB5896CCDDF), ("H3", 0xA87B0DA6C9),
-    ("H4", 0x5A1A679D6F), ("H5", 0x61FEA54943), ("H6", 0xA32AD281C4),
-];
+/// The coding levels F80T1Q has (the Annex C tables), strongest code first.
+/// `R` is spelled `RE` in the file names.
+pub const Q_LEVELS: [&str; 9] = ["L8", "L7", "L6", "L5", "L4", "L3", "L2", "L1", "R"];
 
-fn uw_axis(v: u64) -> [f32; 40] {
-    let mut a = [0.0f32; 40];
-    for (i, o) in a.iter_mut().enumerate() {
-        *o = if (v >> (39 - i)) & 1 == 1 { 1.0 } else { -1.0 };
-    }
-    a
-}
-/// Differential reference of a UW: dref[i] = a[i+1]*a[i], 39 taps in {+1,-1}.
-fn uw_dref(v: u64) -> [f32; 39] {
-    let a = uw_axis(v);
-    let mut d = [0.0f32; 39];
-    for i in 0..39 {
-        d[i] = a[i + 1] * a[i];
-    }
-    d
-}
+const MOS: usize = F80T1Q.mos;
+const UW: usize = F80T1Q.uw_syms;
+/// Frames the sync folds over: fewer leave noise peaks too high.
+pub const SYNC_FRAMES: usize = 8;
+/// How far the folded UW correlation must stand above its own mean (both on
+/// a 0..1 scale). See the tests `noise_has_no_sync` and `sync_at_low_snr`.
+const SYNC_RISE: f32 = 0.13;
 
 /// Pilot symbol indices inside a frame.
-pub fn pilot_indices() -> Vec<usize> {
-    (0..F80T1Q4B.pilots)
-        .map(|g| F80T1Q4B.uw_syms + g * (F80T1Q4B.data_gap + 1) + F80T1Q4B.data_gap)
-        .collect()
+pub fn pilot_indices() -> impl Iterator<Item = usize> {
+    (0..F80T1Q.pilots).map(|g| UW + g * (F80T1Q.data_gap + 1) + F80T1Q.data_gap)
+}
+
+/// UW bit as a sign on the I=Q diagonal: 0 -> +1, 1 -> -1 (Figure 5.16).
+fn uw_signs(level: &str) -> [f32; UW] {
+    frame::uw_bits(level).map(|b| if b == 0 { 1.0 } else { -1.0 })
 }
 
 /// One located frame.
 pub struct Frame {
-    pub start: usize,      // symbol index of the UW start
+    /// Symbol index of the UW start.
+    pub start: usize,
+    /// The UW's level, which is that of the first FEC block (clause 5.3.4.0).
     pub level: &'static str,
-    pub symbols: Vec<C32>, // MOS symbols, derotated (UW on real axis)
+    /// All 2688 symbols, in the constellation of Figure 5.7, unit amplitude.
+    pub symbols: Vec<C32>,
+    /// Es/N0 from the 128 known symbols.
+    pub esn0_db: f32,
 }
+
 impl Frame {
-    /// The 4 x 640 QPSK data symbols with the UW and pilots removed.
-    pub fn data_symbols(&self) -> Vec<C32> {
-        let pil: std::collections::HashSet<usize> = pilot_indices().into_iter().collect();
-        self.symbols
+    /// The data symbols in order, UW and pilots removed. `inverted` undoes a
+    /// spectrum turned over on its way here: with the UW on the diagonal
+    /// that is a mirror in the I=Q line, so I and Q change places.
+    pub fn data_symbols(&self, inverted: bool) -> Vec<C32> {
+        let gap = F80T1Q.data_gap;
+        self.symbols[UW..]
             .iter()
             .enumerate()
-            .filter(|(i, _)| *i >= F80T1Q4B.uw_syms && !pil.contains(i))
-            .map(|(_, s)| *s)
+            // every 30th is a pilot; the 8 after the last one are data
+            .filter(|(i, _)| i % (gap + 1) != gap)
+            .map(|(_, s)| if inverted { C32::new(s.im, s.re) } else { *s })
             .collect()
     }
 }
 
-/// Differential correlation magnitude of UW `dref` at `pos` in diff stream `d`.
-#[inline]
-fn corr(d: &[C32], dref: &[f32; 39], pos: usize) -> f32 {
-    let mut acc = 0.0f32;
-    for i in 0..39 {
-        acc += d[pos + i].re * dref[i];
-    }
-    acc.abs()
+/// Where the frames start in a symbol buffer.
+#[derive(Debug, Clone, Copy)]
+pub struct Sync {
+    /// UW start, modulo a frame, symbols from the buffer's start.
+    pub offset: usize,
+    /// Carrier offset left in the symbols, Hz.
+    pub cfo_hz: f64,
+    /// Folded correlation at the peak and away from it, 0..1.
+    pub peak: f32,
+    pub mean: f32,
 }
 
-/// Lock and frame a symbol stream. Returns the located frames (one per 2688),
-/// each derotated so the UW lands on the real axis and the pilots are flat.
-pub fn frame_symbols(symbols: &[C32]) -> Vec<Frame> {
-    let mos = F80T1Q4B.mos;
-    if symbols.len() < mos + 1 {
-        return Vec::new();
+/// Find the frames in `s` by the UW, differentially (any carrier phase, and
+/// an offset up to half the symbol rate). Each frame may have its own level,
+/// so the best of the nine UWs is taken per frame and position, then averaged
+/// over the frames. Needs [`SYNC_FRAMES`] whole frames. `None` when nothing
+/// stands out, as in noise.
+pub fn find_sync(s: &[C32]) -> Option<Sync> {
+    let nfr = s.len().saturating_sub(UW) / MOS;
+    if nfr < SYNC_FRAMES {
+        return None;
     }
-    // normalise to unit power
-    let p: f32 = symbols.iter().map(|s| s.norm_sqr()).sum::<f32>() / symbols.len() as f32;
-    let g = 1.0 / p.max(1e-12).sqrt();
-    let s: Vec<C32> = symbols.iter().map(|v| v * g).collect();
-    let d: Vec<C32> = (0..s.len() - 1).map(|k| s[k + 1] * s[k].conj()).collect();
-
-    // pick the dominant level by its peak differential correlation
-    let drefs: Vec<(&str, [f32; 39])> = UW_HEX.iter().map(|(n, v)| (*n, uw_dref(*v))).collect();
-    let (mut best_lvl, mut best_peak, mut best_c) = ("L8", 0.0f32, Vec::new());
-    for (name, dr) in &drefs {
-        let c: Vec<f32> = (0..d.len() - 39).map(|p| corr(&d, dr, p)).collect();
-        let pk = c.iter().cloned().fold(0.0, f32::max);
-        if pk > best_peak {
-            best_peak = pk;
-            best_lvl = name;
-            best_c = c;
-        }
-    }
-    // cluster peaks above 45 % of max into frame starts
-    let thr = best_peak * 0.45;
-    let axis = uw_axis(UW_HEX.iter().find(|(n, _)| *n == best_lvl).unwrap().1);
-    let pil = pilot_indices();
-    let mut frames = Vec::new();
-    let mut i = 0usize;
-    while i < best_c.len() {
-        if best_c[i] <= thr {
-            i += 1;
-            continue;
-        }
-        let (mut j, mut top, mut at) = (i, best_c[i], i);
-        while j + 1 < best_c.len() && best_c[j + 1] > thr && best_c[j + 1] - best_c[j] <= thr {
-            j += 1;
-            if best_c[j] > top {
-                top = best_c[j];
-                at = j;
-            }
-            if j - i > 10 {
-                break;
+    let d: Vec<C32> = s.windows(2).map(|w| w[1] * w[0].conj()).collect();
+    let refs: Vec<[f32; UW - 1]> = Q_LEVELS
+        .iter()
+        .map(|l| {
+            let a = uw_signs(l);
+            std::array::from_fn(|i| a[i + 1] * a[i])
+        })
+        .collect();
+    // the best level's complex correlation, normalised by the magnitudes
+    let corr = |pos: usize| -> C32 {
+        let w = &d[pos..pos + UW - 1];
+        let mag: f32 = w.iter().map(|v| v.norm()).sum::<f32>().max(1e-20);
+        let mut best = C32::default();
+        for r in &refs {
+            let c: C32 = w.iter().zip(r).map(|(v, r)| v * *r).sum();
+            if c.norm_sqr() > best.norm_sqr() {
+                best = c;
             }
         }
-        if at + mos <= s.len() {
-            frames.push(derotate(&s[at..at + mos], &axis, &pil, best_lvl, at));
-        }
-        i = j + 1;
-    }
-    frames
-}
-
-/// Derotate one frame: absolute phase from the UW (BPSK), then a linear phase
-/// ramp from the 88 pilots (residual carrier within the frame).
-fn derotate(fr: &[C32], axis: &[f32; 40], pil: &[usize], level: &'static str, start: usize) -> Frame {
-    let mut acc = Complex32::new(0.0, 0.0);
-    for i in 0..40 {
-        acc += fr[i] * axis[i];
-    }
-    let ph = acc.arg();
-    let r = Complex32::from_polar(1.0, -ph);
-    let f2: Vec<C32> = fr.iter().map(|v| v * r).collect();
-    // linear fit of pilot phase vs index
-    let sgn = {
-        let m: f32 = pil.iter().map(|&k| f2[k].re).sum::<f32>();
-        if m >= 0.0 { 1.0 } else { -1.0 }
+        best / mag
     };
-    let (n, mut sx, mut sy, mut sxx, mut sxy) = (pil.len() as f32, 0.0, 0.0, 0.0, 0.0);
-    let mut prev = 0.0f32;
-    for (m, &k) in pil.iter().enumerate() {
-        let mut a = (f2[k] * sgn).arg();
-        if m > 0 {
-            while a - prev > std::f32::consts::PI { a -= 2.0 * std::f32::consts::PI; }
-            while a - prev < -std::f32::consts::PI { a += 2.0 * std::f32::consts::PI; }
-        }
-        prev = a;
-        let x = k as f32;
-        sx += x; sy += a; sxx += x * x; sxy += x * a;
+    let mut fold = vec![0.0f32; MOS];
+    for (p, f) in fold.iter_mut().enumerate() {
+        *f = (0..nfr).map(|k| corr(k * MOS + p).norm()).sum::<f32>() / nfr as f32;
     }
-    let slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-    let inter = (sy - slope * sx) / n;
-    let symbols: Vec<C32> = f2
+    let (offset, &peak) = fold.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+    let mean = fold.iter().sum::<f32>() / MOS as f32;
+    if peak - mean < SYNC_RISE {
+        return None;
+    }
+    // the correlation's angle is the carrier's turn in one symbol
+    let turn: C32 = (0..nfr).map(|k| corr(k * MOS + offset)).sum();
+    let coarse = turn.arg() / (2.0 * PI);
+    // good to a few hundred Hz at low Es/N0; from one pilot to the next, over
+    // all the frames, it is good to a few (and unambiguous to +-560)
+    let gap = F80T1Q.data_gap + 1;
+    let back = C32::from_polar(1.0, -2.0 * PI * (coarse * gap as f32).fract());
+    let fine: C32 = (0..nfr)
+        .flat_map(|k| pilot_indices().skip(1).map(move |i| k * MOS + offset + i))
+        .filter(|&i| i < s.len())
+        .map(|i| s[i] * s[i - gap].conj() * back)
+        .sum();
+    let turns = coarse + fine.arg() / (2.0 * PI * gap as f32);
+    Some(Sync {
+        offset,
+        cfo_hz: turns as f64 * F80T1Q.rs,
+        peak,
+        mean,
+    })
+}
+
+/// Cut one frame out at `start` and put it in the constellation of Figure 5.7.
+pub fn take_frame(s: &[C32], start: usize, cfo_hz: f64) -> Option<Frame> {
+    let raw = s.get(start..start + MOS)?;
+    let w = -2.0 * std::f64::consts::PI * cfo_hz / F80T1Q.rs;
+    let mut x: Vec<C32> = raw
         .iter()
         .enumerate()
-        .map(|(i, v)| v * Complex32::from_polar(1.0, -(slope * i as f32 + inter)))
+        .map(|(i, v)| {
+            let (sn, c) = (w * i as f64).sin_cos();
+            v * C32::new(c as f32, sn as f32)
+        })
         .collect();
-    Frame { start, level, symbols }
+    // level: the UW that fits best, and with it the phase at the UW
+    let (level, sum) = Q_LEVELS
+        .iter()
+        .map(|l| {
+            let c: C32 = x.iter().zip(uw_signs(l)).map(|(v, a)| v * a).sum();
+            (*l, c)
+        })
+        .max_by(|a, b| a.1.norm_sqr().total_cmp(&b.1.norm_sqr()))?;
+    let signs = uw_signs(level);
+    // (index, symbol on the real axis) of everything known in the frame
+    let known = |x: &[C32]| -> Vec<(f32, C32)> {
+        let uw = (0..UW).map(|i| (i as f32, x[i] * signs[i]));
+        uw.chain(pilot_indices().map(|i| (i as f32, x[i])))
+            .collect()
+    };
+    let back = C32::from_polar(1.0, -sum.arg());
+    for v in &mut x {
+        *v *= back;
+    }
+    // A residual offset turns the phase along the frame. Take the slope from
+    // pilots four apart (+-140 Hz), then fit a line through what is left: a
+    // pilot alone is too noisy at low Es/N0 to unwrap one to the next.
+    let pil: Vec<usize> = pilot_indices().collect();
+    let lag = 4;
+    let step: C32 = (lag..pil.len())
+        .map(|k| x[pil[k]] * x[pil[k - lag]].conj())
+        .sum();
+    let slope = step.arg() / (lag * (F80T1Q.data_gap + 1)) as f32;
+    for (i, v) in x.iter_mut().enumerate() {
+        *v *= C32::from_polar(1.0, -slope * (i as f32 - UW as f32 / 2.0));
+    }
+    let k = known(&x);
+    // phase per quarter of the frame, then a least-squares line through them
+    let pts: Vec<(f32, f32)> = k
+        .chunks(k.len() / 4)
+        .map(|c| {
+            let z: C32 = c.iter().map(|v| v.1).sum();
+            (c.iter().map(|v| v.0).sum::<f32>() / c.len() as f32, z.arg())
+        })
+        .collect();
+    let n = pts.len() as f32;
+    let (mx, my) = (
+        pts.iter().map(|p| p.0).sum::<f32>() / n,
+        pts.iter().map(|p| p.1).sum::<f32>() / n,
+    );
+    let sxx: f32 = pts.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    let sxy: f32 = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let b = sxy / sxx;
+    for (i, v) in x.iter_mut().enumerate() {
+        *v *= C32::from_polar(1.0, -(my + b * (i as f32 - mx)));
+    }
+    // amplitude and noise from the known symbols
+    let k = known(&x);
+    let n = k.len() as f32;
+    let amp = (k.iter().map(|v| v.1.re).sum::<f32>() / n).max(1e-9);
+    let noise = k.iter().map(|v| (v.1 - amp).norm_sqr()).sum::<f32>() / n;
+    // from the real axis back to the diagonal
+    let g = C32::new(FRAC_1_SQRT_2, FRAC_1_SQRT_2) / amp;
+    for v in &mut x {
+        *v *= g;
+    }
+    Some(Frame {
+        start,
+        level,
+        symbols: x,
+        esn0_db: 10.0 * (amp * amp / noise.max(1e-9)).log10(),
+    })
 }
 
-/// End-to-end batch helper: baseband IQ at `fs_in` -> framed symbols.
+/// Every frame in a symbol stream. Sync is found again every dozen frames,
+/// so samples lost in a recording cost only the frames around the gap.
+pub fn frame_symbols(s: &[C32]) -> Vec<Frame> {
+    const STEP: usize = MOS * 12;
+    let mut out: Vec<Frame> = Vec::new();
+    let (mut at, mut next) = (0usize, 0usize);
+    while at < s.len() {
+        // the last stretch takes the remainder, if it would be too short
+        let end = if s.len() - at < 2 * STEP {
+            s.len()
+        } else {
+            at + STEP
+        };
+        if let Some(y) = find_sync(&s[at..(end + UW).min(s.len())]) {
+            let mut p = at + y.offset;
+            while p < end {
+                if p >= next
+                    && let Some(f) = take_frame(s, p, y.cfo_hz)
+                {
+                    next = p + MOS - MOS / 8;
+                    out.push(f);
+                }
+                p += MOS;
+            }
+        }
+        at = end;
+    }
+    out
+}
+
+/// End-to-end batch helper: baseband IQ at `fs_in` -> frames.
 pub fn decode_iq(iq: &[C32], fs_in: f64) -> Vec<Frame> {
-    let mut fe = FrontEnd::new_rs(fs_in, F80T1Q4B.rs);
+    let mut fe = FrontEnd::new_rs(fs_in, F80T1Q.rs);
     let mut sym = Vec::new();
     for ch in iq.chunks(8192) {
         fe.push(ch, &mut sym);
@@ -214,30 +291,99 @@ pub fn decode_iq(iq: &[C32], fs_in: f64) -> Vec<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tx::Rng;
 
-    #[test]
-    fn frame_layout_adds_up() {
-        let b = &F80T1Q4B;
-        // 40 UW + 88*(29 data + 1 pilot) + 8 trailing data = 2688
-        assert_eq!(b.uw_syms + b.pilots * (b.data_gap + 1) + 8, b.mos);
-        // data (de-piloted) = 4 blocks of 640
-        assert_eq!(b.mos - b.uw_syms - b.pilots, b.nblocks * b.block_syms);
+    fn noise(r: &mut Rng, var: f32) -> C32 {
+        C32::new(r.gauss() as f32, r.gauss() as f32) * (var / 2.0).sqrt()
+    }
+
+    /// Frames of random data at `esn0` dB, turned by `cfo` Hz, from `skip`.
+    fn stream(level: &str, n: usize, esn0: f32, cfo: f64, skip: usize, r: &mut Rng) -> Vec<C32> {
+        let q = |r: &mut Rng| {
+            if r.bit() == 0 {
+                FRAC_1_SQRT_2
+            } else {
+                -FRAC_1_SQRT_2
+            }
+        };
+        let var = 10f32.powf(-esn0 / 10.0);
+        let mut s = Vec::new();
+        for _ in 0..n {
+            let mut f: Vec<C32> = (0..MOS).map(|_| C32::new(q(r), q(r))).collect();
+            let p = C32::new(FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+            for (v, a) in f.iter_mut().zip(uw_signs(level)) {
+                *v = p * a;
+            }
+            for i in pilot_indices() {
+                f[i] = p;
+            }
+            s.extend(f);
+        }
+        s.iter()
+            .enumerate()
+            .skip(skip)
+            .map(|(i, v)| {
+                let a = 2.0 * std::f64::consts::PI * (cfo / F80T1Q.rs * i as f64).fract();
+                v * C32::from_polar(1.0, a as f32 + 1.0) + noise(r, var)
+            })
+            .collect()
     }
 
     #[test]
-    fn eighty_eight_pilots_every_thirtieth() {
-        let p = pilot_indices();
-        assert_eq!(p.len(), F80T1Q4B.pilots);
-        assert_eq!(p[0], 69);
-        for w in p.windows(2) {
-            assert_eq!(w[1] - w[0], F80T1Q4B.data_gap + 1);
+    fn frame_layout_adds_up() {
+        let b = &F80T1Q;
+        assert_eq!(b.uw_syms + b.pilots * (b.data_gap + 1) + 8, b.mos);
+        assert_eq!(DATA_SYMS, 2560);
+        let p: Vec<usize> = pilot_indices().collect();
+        assert_eq!((p[0], p[87]), (69, 2679));
+        // the data are what is neither UW nor pilot
+        let f = Frame {
+            start: 0,
+            level: "L8",
+            symbols: (0..MOS).map(|i| C32::new(i as f32, 0.0)).collect(),
+            esn0_db: 0.0,
+        };
+        let d = f.data_symbols(false);
+        assert_eq!(d.len(), DATA_SYMS);
+        assert!(!d.iter().any(|v| p.contains(&(v.re as usize))));
+    }
+
+    #[test]
+    fn noise_has_no_sync() {
+        let mut r = Rng(0x51_7A11);
+        for _ in 0..25 {
+            let s: Vec<C32> = (0..MOS * SYNC_FRAMES + UW)
+                .map(|_| noise(&mut r, 1.0))
+                .collect();
+            assert!(find_sync(&s).is_none());
         }
     }
 
     #[test]
-    fn uw_is_bpsk_differential() {
-        // the differential of a {+1,-1} sequence is itself in {+1,-1}
-        let d = uw_dref(0xE4564ADABD); // L8
-        assert!(d.iter().all(|&v| v == 1.0 || v == -1.0));
+    fn sync_at_low_snr() {
+        let mut r = Rng(0xF0_0D);
+        for (level, cfo) in [("L8", 0.0), ("L2", 1900.0), ("R", -4000.0)] {
+            let s = stream(level, 14, 0.0, cfo, 700, &mut r);
+            let y = find_sync(&s).expect("sync");
+            assert_eq!(y.offset, MOS - 700);
+            assert!((y.cfo_hz - cfo).abs() < 25.0, "{} for {cfo}", y.cfo_hz);
+            let f = frame_symbols(&s);
+            assert_eq!(f.len(), 13);
+            assert!(f.iter().filter(|f| f.level == level).count() >= 12);
+        }
+    }
+
+    /// The data must land on the diagonals: on the axes, half of the soft
+    /// bits would be zero.
+    #[test]
+    fn data_lie_on_the_diagonals() {
+        let mut r = Rng(0xACE);
+        let s = stream("L3", 12, 20.0, 260.0, 100, &mut r);
+        for f in frame_symbols(&s) {
+            assert!((f.esn0_db - 20.0).abs() < 2.5, "{}", f.esn0_db);
+            for v in f.data_symbols(false) {
+                assert!(v.re.abs() > 0.25 && v.im.abs() > 0.25, "{v}");
+            }
+        }
     }
 }

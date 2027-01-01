@@ -1300,7 +1300,7 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
     {
         crate::narrow_card::show(ui, b, v.id);
     }
-    
+
     if v.settings.decoder == DecoderKind::Is19Outbound
         && let Some(o) = &st.is19
     {
@@ -6238,11 +6238,32 @@ fn mode_card(ui: &mut Ui, v: &UiVfo, st: &VfoStatus, vfo_rf: Option<f64>) {
     let carrier = st.carrier;
     // Rust note: `filter` keeps the Option only while its closure is true.
     let carrier_lock = carrier.filter(|c| c.locked);
-    // The BGAN decoder has its own receiver and never fills `st.carrier`, so
-    // its lock comes from its own status; without this the card said
+    // The BGAN decoders have their own receivers and never fill `st.carrier`, so
+    // their lock comes from their own status; without this the card said
     // "waiting for the carrier" in grey while it was locked and decoding.
-    let bgan = st.bgan.as_ref().map(|b| &b.rx);
-    let bgan_lock = bgan.filter(|r| r.locked);
+    struct Bgan<'a> {
+        locked: bool,
+        tables_missing: bool,
+        esn0_db: f32,
+        carrier_hz: f64,
+        uw_level: &'a str,
+    }
+    let wide = st.bgan.as_ref().map(|b| Bgan {
+        locked: b.rx.locked,
+        tables_missing: b.rx.tables_missing,
+        esn0_db: b.rx.esn0_db,
+        carrier_hz: b.rx.carrier_hz,
+        uw_level: b.rx.uw_level,
+    });
+    let narrow = st.bgan_narrow.as_ref().map(|b| Bgan {
+        locked: b.locked,
+        tables_missing: b.tables_missing,
+        esn0_db: b.esn0_db,
+        carrier_hz: b.carrier_hz,
+        uw_level: b.level.as_deref().unwrap_or("?"),
+    });
+    let bgan = wide.or(narrow);
+    let bgan_lock = bgan.as_ref().filter(|r| r.locked);
     let colour = match carrier {
         _ if !v.settings.enabled || st.out_of_span => grey,
         Some(c) if c.locked => HEALTH_OK,
@@ -6329,7 +6350,10 @@ fn mode_card(ui: &mut Ui, v: &UiVfo, st: &VfoStatus, vfo_rf: Option<f64>) {
             "not locked".to_string()
         };
         right = format!("{:+.0} Hz", c.offset_hz);
-    } else if let Some(r) = bgan.filter(|_| v.settings.enabled && !st.out_of_span) {
+    } else if let Some(r) = bgan
+        .as_ref()
+        .filter(|_| v.settings.enabled && !st.out_of_span)
+    {
         // Es/N0 on the same 0-20 dB scale as a carrier's.
         (lo, hi) = (0.0, 20.0);
         fill = r.locked.then_some(r.esn0_db);
@@ -6840,9 +6864,6 @@ fn gmr2_card(ui: &mut Ui, st: &VfoStatus, vfo_rf: Option<f64>) {
             g.bcch_good + g.bcch_bad
         ),
     );
-    if let Some((a, b)) = g.hms_last {
-        row(ui, "HM sync", format!("A {a} · B {b}"));
-    }
     let seen: Vec<String> = g
         .seen
         .iter()
@@ -6879,112 +6900,6 @@ fn gmr2_card(ui: &mut Ui, st: &VfoStatus, vfo_rf: Option<f64>) {
 ",
             ),
     );
-
-    // ---- spot-beam map (type 0x06): 22 segments, filled where seen
-    if !g.beam_map.is_empty() || g.beam_map_segments > 0 {
-        ui.add_space(4.0);
-        ui.label(RichText::new("beam map").monospace().size(11.0).color(grey));
-        let (rect, resp) =
-            ui.allocate_exact_size(vec2(ui.available_width() - RIGHT_PAD, 14.0), Sense::hover());
-        let p = ui.painter();
-        let seen: std::collections::BTreeMap<u8, u8> =
-            g.beam_map.iter().map(|b| (b.segment, b.beam)).collect();
-        let n = 22u32;
-        let gap = 2.0;
-        let w = ((rect.width() - gap * (n as f32 - 1.0)) / n as f32).max(1.0);
-        for i in 0..n {
-            let seg = (i + 1) as u8;
-            let x = rect.left() + i as f32 * (w + gap);
-            let cell = egui::Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
-            p.rect_filled(
-                cell,
-                CornerRadius::same(2),
-                if seen.contains_key(&seg) {
-                    GMR2
-                } else {
-                    ui.visuals().extreme_bg_color
-                },
-            );
-        }
-        resp.on_hover_text(if seen.is_empty() {
-            format!("{}/22 segments seen", g.beam_map_segments)
-        } else {
-            seen.iter()
-                .map(|(seg, beam)| format!("seg {seg:>2} · beam {beam:02x}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-    }
-
-    // ---- paging (experimental): mobile identities called
-    if !g.paging.is_empty() {
-        ui.add_space(2.0);
-        ui.separator();
-        ui.label(RichText::new("paging · experimental").monospace().size(11.0).color(grey))
-            .on_hover_text(
-                "Mobile identities recovered by scanning unidentified broadcast \
-                 messages for Mobile Identity IEs. The GMR-2+ paging message \
-                 type and its framing are not yet confirmed \u{2014} treat these \
-                 as candidates.",
-            );
-        for e in g.paging.iter().rev().take(6) {
-            ui.label(
-                RichText::new(format!("{:6.1}s  {}", e.seconds, e.identities.join(", ")))
-                    .monospace()
-                    .size(12.0)
-                    .color(strong),
-            );
-        }
-    }
-
-    // ---- export the raw blocks and undecoded runs live: copy or save
-    if !g.blocks.is_empty() || !g.raw_runs.is_empty() {
-        let dump = || {
-            let mut out: Vec<String> = g
-                .blocks
-                .iter()
-                .map(|b| {
-                    let hex: String = b
-                        .octets
-                        .iter()
-                        .map(|x| format!("{x:02x}"))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    format!("[{:7.2} s] {:6} {hex}", b.seconds, b.name)
-                })
-                .collect();
-            for h in g.hms.iter() {
-                out.push(format!("[{:7.2} s] hmsym A={:2} B={:2}", h.seconds, h.a, h.b));
-            }
-            for r in g.raw_runs.iter() {
-                let hex: String = r.bits.iter().map(|x| format!("{x:02x}")).collect();
-                out.push(format!("[{:7.2} s] {:5} {:4}b {hex}", r.seconds, r.kind, r.nbits));
-            }
-            out.join("\n")
-        };
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui
-                .small_button("Copy blocks")
-                .on_hover_text(format!(
-                    "{} blocks + {} undecoded runs (15-25) to the clipboard",
-                    g.blocks.len(),
-                    g.raw_runs.len()
-                ))
-                .clicked()
-            {
-                ui.ctx().copy_text(dump());
-            }
-            if ui.small_button("Save\u{2026}").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("gmr2_blocks.txt")
-                    .save_file()
-                {
-                    let _ = std::fs::write(path, dump());
-                }
-            }
-        });
-    }
 }
 
 /// Inmarsat-C's colour.

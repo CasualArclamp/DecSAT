@@ -129,6 +129,7 @@ pub(crate) fn decoder_by_name(name: &str) -> Result<DecoderKind> {
         "pool" | "return-pool" => DecoderKind::ReturnPool,
         "is19" | "is19-outbound" | "i19" => DecoderKind::Is19Outbound,
         "bgan" | "inmarsat" => DecoderKind::Bgan,
+        "bgan-narrow" | "bgan-n" | "f80t1q" => DecoderKind::BganNarrow,
         "aero" => DecoderKind::Aero,
         "gmr2" | "gmr2+" | "isatphone" => DecoderKind::Gmr2,
         "stdc" | "std-c" | "inmarsat-c" => DecoderKind::Stdc,
@@ -137,7 +138,7 @@ pub(crate) fn decoder_by_name(name: &str) -> Result<DecoderKind> {
         "hs" | "hs-beacon" | "hsmodem" | "multimedia" => DecoderKind::HsBeacon,
         "barker" | "b11" | "barker-tdm" => DecoderKind::BarkerTdm,
         other => bail!(
-            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, aero, gmr2, stdc, beacon, p3, hs, barker)"
+            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, bgan-narrow, aero, gmr2, stdc, beacon, p3, hs, barker)"
         ),
     })
 }
@@ -723,6 +724,9 @@ pub(crate) fn report(st: &VfoStatus) {
     }
     if let Some(v) = &st.beacon {
         print_beacon(v);
+    }
+    if let Some(v) = &st.bgan_narrow {
+        print_bgan_narrow(v);
     }
     if let Some(v) = &st.gmr2 {
         print_gmr2(v);
@@ -2756,6 +2760,22 @@ fn print_stdc(v: &decsat_engine::stdc::StdcView) {
     }
 }
 
+fn print_bgan_narrow(v: &decsat_engine::bgan::session_narrow::NarrowView) {
+    println!(
+        "{}\n  Es/N0 {:.1} dB, carrier {:+.0} Hz",
+        v.message, v.esn0_db, v.carrier_hz
+    );
+    if let (Some(rnc), Some(frame)) = (v.rnc_id, v.frame_no) {
+        let beam = v.spot_beam_id.map_or("?".into(), |b| b.to_string());
+        println!("  RNC {rnc}, spot beam {beam}, frame {frame}");
+    }
+    for (what, counts) in [("SDU", &v.sdu_counts), ("AVP", &v.avp_types)] {
+        for (name, n) in counts {
+            println!("  {what} {name}: {n}");
+        }
+    }
+}
+
 fn print_gmr2(v: &decsat_engine::gmr2::Gmr2View) {
     println!(
         "GMR-2+: {} runs, carrier {:+.0} Hz, Eb/N0 {:.1} dB · sync {} good {} bad · BCCH {} good {} bad · m-sequence {} · HM sync {}",
@@ -2787,36 +2807,5 @@ fn print_gmr2(v: &decsat_engine::gmr2::Gmr2View) {
     );
     for l in &v.lines {
         println!("  [{:7.2} s] {:5} {}", l.seconds, l.title, l.text);
-    }
-    if !v.blocks.is_empty() {
-        println!("  raw broadcast blocks ({} distinct, 23 octets each):", v.blocks.len());
-        for b in v.blocks.iter() {
-            let hex: String = b
-                .octets
-                .iter()
-                .map(|x| format!("{x:02x}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            println!("    [{:7.2} s] {:6} {hex}", b.seconds, b.name);
-        }
-    }
-    if !v.hms.is_empty() {
-        println!("  HM-sync symbols ({}):", v.hms.len());
-        for h in v.hms.iter() {
-            println!(
-                "    [{:7.2} s] A={:2} B={:2} (q {:.2})",
-                h.seconds, h.a, h.b, h.quality
-            );
-        }
-    }
-    if !v.raw_runs.is_empty() {
-        println!(
-            "  raw undecoded frames 15-25 ({} distinct, hard bits):",
-            v.raw_runs.len()
-        );
-        for r in v.raw_runs.iter() {
-            let hex: String = r.bits.iter().map(|x| format!("{x:02x}")).collect();
-            println!("    [{:7.2} s] {:5} {:4}b {hex}", r.seconds, r.kind, r.nbits);
-        }
     }
 }
