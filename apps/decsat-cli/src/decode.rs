@@ -129,6 +129,7 @@ pub(crate) fn decoder_by_name(name: &str) -> Result<DecoderKind> {
         "pool" | "return-pool" => DecoderKind::ReturnPool,
         "is19" | "is19-outbound" | "i19" => DecoderKind::Is19Outbound,
         "bgan" | "inmarsat" => DecoderKind::Bgan,
+        "bgan-narrow" | "bgan-n" | "f80t1q" => DecoderKind::BganNarrow,
         "aero" => DecoderKind::Aero,
         "gmr2" | "gmr2+" | "isatphone" => DecoderKind::Gmr2,
         "stdc" | "std-c" | "inmarsat-c" => DecoderKind::Stdc,
@@ -137,7 +138,7 @@ pub(crate) fn decoder_by_name(name: &str) -> Result<DecoderKind> {
         "hs" | "hs-beacon" | "hsmodem" | "multimedia" => DecoderKind::HsBeacon,
         "barker" | "b11" | "barker-tdm" => DecoderKind::BarkerTdm,
         other => bail!(
-            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, aero, gmr2, stdc, beacon, p3, hs, barker)"
+            "unknown decoder `{other}` (id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, viterbi, cid, psk, tdma, is19, bgan, bgan-narrow, aero, gmr2, stdc, beacon, p3, hs, barker)"
         ),
     })
 }
@@ -723,6 +724,9 @@ pub(crate) fn report(st: &VfoStatus) {
     }
     if let Some(v) = &st.beacon {
         print_beacon(v);
+    }
+    if let Some(v) = &st.bgan_narrow {
+        print_bgan_narrow(v);
     }
     if let Some(v) = &st.gmr2 {
         print_gmr2(v);
@@ -2753,6 +2757,22 @@ fn print_stdc(v: &decsat_engine::stdc::StdcView) {
     }
     for l in &v.lines {
         println!("  [{:7.2} s] {}", l.seconds, l.text);
+    }
+}
+
+fn print_bgan_narrow(v: &decsat_engine::bgan::session_narrow::NarrowView) {
+    println!(
+        "{}\n  Es/N0 {:.1} dB, carrier {:+.0} Hz",
+        v.message, v.esn0_db, v.carrier_hz
+    );
+    if let (Some(rnc), Some(frame)) = (v.rnc_id, v.frame_no) {
+        let beam = v.spot_beam_id.map_or("?".into(), |b| b.to_string());
+        println!("  RNC {rnc}, spot beam {beam}, frame {frame}");
+    }
+    for (what, counts) in [("SDU", &v.sdu_counts), ("AVP", &v.avp_types)] {
+        for (name, n) in counts {
+            println!("  {what} {name}: {n}");
+        }
     }
 }
 

@@ -1295,6 +1295,12 @@ pub fn show(ui: &mut Ui, inp: &SideInput, new_decoder: &mut DecoderKind) -> Vec<
         crate::bgan_card::show(ui, b, v.id);
     }
 
+    if v.settings.decoder == DecoderKind::BganNarrow
+        && let Some(b) = &st.bgan_narrow
+    {
+        crate::narrow_card::show(ui, b, v.id);
+    }
+
     if v.settings.decoder == DecoderKind::Is19Outbound
         && let Some(o) = &st.is19
     {
@@ -6197,6 +6203,7 @@ fn mode_title(decoder: DecoderKind) -> &'static str {
         DecoderKind::HsBeacon => "QO-100 multimedia",
         DecoderKind::BarkerTdm => "Barker-11 TDM",
         DecoderKind::Bgan => "Inmarsat BGAN",
+        DecoderKind::BganNarrow => "Inmarsat BGAN (narrow)",
         DecoderKind::Aero => "Inmarsat Aero",
         DecoderKind::Gmr2 => "Inmarsat GMR-2+",
         DecoderKind::Stdc => "Inmarsat-C",
@@ -6231,11 +6238,32 @@ fn mode_card(ui: &mut Ui, v: &UiVfo, st: &VfoStatus, vfo_rf: Option<f64>) {
     let carrier = st.carrier;
     // Rust note: `filter` keeps the Option only while its closure is true.
     let carrier_lock = carrier.filter(|c| c.locked);
-    // The BGAN decoder has its own receiver and never fills `st.carrier`, so
-    // its lock comes from its own status; without this the card said
+    // The BGAN decoders have their own receivers and never fill `st.carrier`, so
+    // their lock comes from their own status; without this the card said
     // "waiting for the carrier" in grey while it was locked and decoding.
-    let bgan = st.bgan.as_ref().map(|b| &b.rx);
-    let bgan_lock = bgan.filter(|r| r.locked);
+    struct Bgan<'a> {
+        locked: bool,
+        tables_missing: bool,
+        esn0_db: f32,
+        carrier_hz: f64,
+        uw_level: &'a str,
+    }
+    let wide = st.bgan.as_ref().map(|b| Bgan {
+        locked: b.rx.locked,
+        tables_missing: b.rx.tables_missing,
+        esn0_db: b.rx.esn0_db,
+        carrier_hz: b.rx.carrier_hz,
+        uw_level: b.rx.uw_level,
+    });
+    let narrow = st.bgan_narrow.as_ref().map(|b| Bgan {
+        locked: b.locked,
+        tables_missing: b.tables_missing,
+        esn0_db: b.esn0_db,
+        carrier_hz: b.carrier_hz,
+        uw_level: b.level.as_deref().unwrap_or("?"),
+    });
+    let bgan = wide.or(narrow);
+    let bgan_lock = bgan.as_ref().filter(|r| r.locked);
     let colour = match carrier {
         _ if !v.settings.enabled || st.out_of_span => grey,
         Some(c) if c.locked => HEALTH_OK,
@@ -6322,7 +6350,10 @@ fn mode_card(ui: &mut Ui, v: &UiVfo, st: &VfoStatus, vfo_rf: Option<f64>) {
             "not locked".to_string()
         };
         right = format!("{:+.0} Hz", c.offset_hz);
-    } else if let Some(r) = bgan.filter(|_| v.settings.enabled && !st.out_of_span) {
+    } else if let Some(r) = bgan
+        .as_ref()
+        .filter(|_| v.settings.enabled && !st.out_of_span)
+    {
         // Es/N0 on the same 0-20 dB scale as a carrier's.
         (lo, hi) = (0.0, 20.0);
         fill = r.locked.then_some(r.esn0_db);

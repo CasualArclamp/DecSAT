@@ -244,7 +244,7 @@ impl Options {
                     for name in v.split(',') {
                         o.decoders.push(decoder_by_name(name.trim()).ok_or(
                             "--decoder takes id, ip, ts, dvbs, tpc, cdm600, cdm570, trunk, auto, fastlink, \
-                             viterbi, cid, psk, tdma, is19, bgan, aero, rec or spec (or a comma-separated list of them, \
+                             viterbi, cid, psk, tdma, is19, bgan, bgan-narrow, aero, rec or spec (or a comma-separated list of them, \
                              one a claimed carrier)",
                         )?);
                     }
@@ -353,6 +353,7 @@ fn decoder_by_name(name: &str) -> Option<decsat_engine::DecoderKind> {
         "pool" | "return-pool" => ReturnPool,
         "is19" | "is19-outbound" | "i19" => Is19Outbound,
         "bgan" | "inmarsat" => Bgan,
+        "bgan-narrow" | "bgan-n" | "f80t1q" => BganNarrow,
         "aero" => Aero,
         "gmr2" | "gmr2+" | "isatphone" => Gmr2,
         "stdc" | "std-c" | "inmarsat-c" => Stdc,

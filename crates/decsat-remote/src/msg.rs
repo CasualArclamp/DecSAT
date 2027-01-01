@@ -366,6 +366,7 @@ pub struct Views {
     pub hs: Option<decsat_engine::beacon::hs::HsView>,
     pub barker: Option<decsat_modem::barker::BarkerView>,
     pub bgan: Option<decsat_bgan::session::BganView>,
+    pub bgan_narrow: Option<decsat_bgan::session_narrow::NarrowView>,
     pub aero: Option<decsat_engine::aero::AeroView>,
     pub gmr2: Option<decsat_engine::gmr2::Gmr2View>,
     pub stdc: Option<decsat_engine::stdc::StdcView>,

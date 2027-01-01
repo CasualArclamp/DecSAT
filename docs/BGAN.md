@@ -249,3 +249,49 @@ Two limits:
   percent of its blocks.
 - A carrier that carrier detection splits into slivers is never given a VFO
   to look at. This was seen on a 500 kS/s capture with BGAN at its centre.
+
+## The narrow bearer (F80T1Q)
+
+The decoder "Inmarsat BGAN narrow forward" (`--decoder bgan-narrow`) receives
+the 42 kHz signalling carrier: QPSK, 33.6 kBd, 80 ms frames, four FEC blocks
+in each frame. Sinager wrote it (issue 136). Give the VFO 60 kHz.
+
+It needs the same ETSI folders as the wide bearer. The archives hold tables
+for F80T1Q-4B only. The receiver also tries F80T1Q-1B if its files are there,
+but no test covers that.
+
+| Part | File |
+|---|---|
+| Frame sync, carrier and phase | `f80t1q.rs` |
+| QPSK demap, turbo decode, acceptance | `f80t1q_fec.rs` |
+| Streaming receiver | `session_narrow.rs` |
+| Signalling in the broadcast PDUs | `bctpdu_per.rs` |
+
+- **Sync.** The receiver correlates differentially with the nine unique words
+  and averages over the frames of about one second. Noise does not pass.
+- **Phase.** The unique word, the pilots and the data use one constellation on
+  the diagonals (Figures 5.7 and 5.16). The unique word thus gives the full
+  phase. Only an inverted spectrum is left to try.
+- **Level.** The first block has the level of the unique word. The receiver
+  tries all levels on the other blocks.
+- **Acceptance.** A block must pass two tests, and each level has its own
+  limits (`accept_lines`). In 36 000 tries with noise and with blocks of other
+  levels, no wrong block passed. At level R, the limits also refuse about 9 %
+  of the good blocks, all near the lowest usable Es/N0.
+- **Lock.** After three rounds without a unique word or a decoded block, the
+  receiver starts again.
+
+Es/N0 at which all of 100 synthetic blocks decoded, in steps of 2 to 3 dB:
+
+| Level | L8 | L7 | L6 | L5 | L4 | L3 | L2 | L1 | R |
+|---|---|---|---|---|---|---|---|---|---|
+| dB | 0 | 2 | 2 | 4 | 4 | 6 | 6 | 6 | 9 |
+
+These figures come from synthetic signals. This version has not decoded a real
+recording yet.
+
+```bash
+cargo test --release -p decsat-bgan --test narrow -- --nocapture
+cargo test --release -p decsat-bgan calibrate -- --ignored --nocapture
+cargo run --release -p decsat-bgan --example f80t1_symbols -- FILE.cf32 RATE_HZ
+```

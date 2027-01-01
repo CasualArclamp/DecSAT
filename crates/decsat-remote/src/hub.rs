@@ -778,6 +778,7 @@ fn views_of(s: &VfoStatus) -> Views {
         hs: s.hs.clone(),
         barker: s.barker.clone(),
         bgan: s.bgan.clone(),
+        bgan_narrow: s.bgan_narrow.clone(),
         aero: s.aero.clone(),
         gmr2: s.gmr2.clone(),
         stdc: s.stdc.clone(),
