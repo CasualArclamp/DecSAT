@@ -25,6 +25,7 @@
 //!   major frame it spells; CCSDS Reed–Solomon, randomiser and transfer
 //!   frames, and the K = 7 convolutional code when the bits carry one.
 
+pub mod aocs;
 pub mod bits;
 pub mod carrier;
 pub mod nav;
@@ -33,6 +34,7 @@ pub use decsat_modem::hsmodemrx as hs;
 pub use decsat_modem::p3rx as p3;
 pub mod pm;
 pub mod synth;
+pub mod words;
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -396,6 +398,8 @@ pub struct BeaconView {
     /// Attitude and orbit words, where the frames are of the format that
     /// carries them (JCSAT-17's).
     pub nav: Option<nav::Nav>,
+    /// The same from Eutelsat 172B's transfer frames.
+    pub aocs: Option<aocs::Aocs>,
     /// A check byte at the frames' end, and the frames passing and failing
     /// it.
     pub checksum: Option<(pcm::Checksum, u64, u64)>,
@@ -679,6 +683,7 @@ pub struct BeaconRx {
     counter: Option<pcm::Counter>,
     clock: Option<pcm::ClockWord>,
     nav: nav::NavRx,
+    aocs: aocs::AocsRx,
     since_clock: usize,
     checksum: Option<pcm::Checksum>,
     /// Frames passing and failing it.
@@ -742,6 +747,7 @@ impl BeaconRx {
             counter: None,
             clock: None,
             nav: nav::NavRx::new(),
+            aocs: aocs::AocsRx::new(),
             since_clock: 0,
             checksum: None,
             check_counts: (0, 0),
@@ -1075,6 +1081,7 @@ impl BeaconRx {
         self.counter = None;
         self.clock = None;
         self.nav = nav::NavRx::new();
+        self.aocs = aocs::AocsRx::new();
         self.checksum = None;
         self.check_counts = (0, 0);
         self.snr = SnrMeter::default();
@@ -1399,9 +1406,21 @@ impl BeaconRx {
             let mut out = Vec::new();
             tm.push(&f.bytes[4..], &mut out);
             for fr in out {
+                // Known contents: the page number sorts the frames into a
+                // major frame, as a minor-frame counter does.
+                if fr.good {
+                    self.aocs.push(&fr.bytes);
+                    if self.aocs.recognised() {
+                        self.counter = Some(aocs::PAGE_COUNTER);
+                    }
+                }
+                let index = match self.counter {
+                    Some(c) => c.index(&fr.bytes),
+                    None => fr.header.map(|h| u32::from(h.vcid)),
+                };
                 self.log_frame(LoggedFrame {
                     t_s: t,
-                    index: fr.header.map(|h| u32::from(h.vcid)),
+                    index,
                     bytes: fr.bytes,
                     good: fr.good,
                 });
@@ -1633,6 +1652,7 @@ impl BeaconRx {
             counter: self.counter,
             clock: self.clock,
             nav: self.nav.view(),
+            aocs: self.aocs.view(),
             checksum: self
                 .checksum
                 .map(|c| (c, self.check_counts.0, self.check_counts.1)),
@@ -2226,5 +2246,10 @@ mod tests {
         assert_eq!(c.format.as_deref(), Some("no Reed–Solomon"));
         assert!(c.stats.crc_ok >= 4 && c.stats.crc_bad == 0, "{:?}", c.stats);
         assert!(c.stats.channels.keys().all(|(s, v)| (*s, *v) == (0x2DF, 0)));
+        // Its orbit is read, and its pages make the map's rows.
+        let a = v.aocs.expect("orbit words");
+        assert!((a.orbit.lon_rad.to_degrees() - 172.0).abs() < 1e-3);
+        assert_eq!(v.counter, Some(aocs::PAGE_COUNTER));
+        assert_eq!(v.log.lock().unwrap().map.len(), 28);
     }
 }

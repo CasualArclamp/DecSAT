@@ -2162,6 +2162,12 @@ fn print_hs(v: &decsat_engine::beacon::hs::HsView) {
             f.name, f.have, f.frames
         );
     }
+    for f in &v.waiting {
+        println!(
+            "  file \"{}\": {} of {} frames, the rest when it is sent again",
+            f.name, f.have, f.frames
+        );
+    }
     for f in &v.files {
         println!("  file \"{}\": {} bytes, complete", f.name, f.len);
         if let Some((inner, data)) = &f.inside {
@@ -2418,10 +2424,11 @@ pub(crate) fn print_beacon(v: &decsat_engine::beacon::BeaconView) {
             );
         }
     }
-    if let Some(n) = &v.nav {
-        for (label, text) in n.lines() {
-            println!("  {}: {text}", label.to_lowercase());
-        }
+    // Rust note: `chain` runs one iterator after the other, and an `Option`
+    // is one of no items or one.
+    let words = v.nav.iter().flat_map(|n| n.lines());
+    for (label, text) in words.chain(v.aocs.iter().flat_map(|a| a.lines())) {
+        println!("  {}: {text}", label.to_lowercase());
     }
     if let Some(c) = &v.counter {
         println!(

@@ -61,6 +61,15 @@ pub fn show(ui: &mut Ui, v: &HsView, id: VfoId) {
             ui.label(format!("{} · {} of {} frames", f.name, f.have, f.frames));
             ui.end_row();
         }
+        for f in &v.waiting {
+            ui.label("Waiting");
+            ui.label(format!("{} · {} of {} frames", f.name, f.have, f.frames))
+                .on_hover_text(
+                    "Frames of this file were missed. The beacon sends its files again \
+                     and again: the missing frames are filled in then.",
+                );
+            ui.end_row();
+        }
         for f in &v.files {
             ui.label("File");
             ui.colored_label(GOOD, format!("{} · {} bytes", f.name, f.len));

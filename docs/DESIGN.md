@@ -325,8 +325,20 @@ BPSK whose symbols pair up opposite is called bi-phase (likely one sideband
 of a beacon's subcarrier), not a K = 2 code. A bracket claimed on a narrow
 carrier goes to the beacon decoder in a 200 kHz VFO.
 
+Two spacecraft formats are read further: JCSAT-17's (`beacon::nav`) and
+Eutelsat 172B's (`beacon::aocs`, 2026-12-29, the layout from RobVK8FOES's
+ccsds_decoding_tools). The second shows a value only when an orbit that is
+one has come, and its page byte then sorts the CCSDS frames into the map's
+28 rows. A 27 s recording (2026-10-15) decodes, with no burn in it, so the
+check of a burn is tested on made-up frames only. The satellite sends the
+Sun, the quaternions and the inclination vector in J2000 but the Earth's
+angle in the frame of the date: the precession goes between, dated by the
+on-board clock (zero at 2017-06-01). The sent Sun azimuth is 0.85° from the
+one worked out, for a reason not known. The words of the map can be read as 8/16/32 bits, 1750A or IEEE floats
+(`beacon::words`).
+
 Not done: FM/FM (IRIG analogue subcarriers), turbo/LDPC-coded CCSDS,
-space packets inside transfer frames, word lengths other than 8/16 bits.
+space packets inside transfer frames.
 
 ## 3e. AMSAT's PSK beacon (QO-100)
 
